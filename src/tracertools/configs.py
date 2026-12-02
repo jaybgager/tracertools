@@ -869,7 +869,7 @@ def get_config(datastack):
         #     "synapse_table_format": "syn_std",
         #     "synapse_table_name": "",
         #     "tt_notes": None,
-        #     "viewer_2d_zoom" : 10,
+        #     "viewer_2d_zoom" : 5,
         #     "viewer_3d_angle" : [0,0,0,1],
         #     "viewer_3d_zoom" : 10000,
         #     "viewer_res" : [],
@@ -909,7 +909,7 @@ def get_supported_configs():
 
     # makes list of config names
     config_names = [
-        "basil-seg-aug"
+        "basil-seg-aug",
         "brain_and_nerve_cord",
         "brain_and_nerve_cord_public",
         "fafb_v15_20221128025036",
