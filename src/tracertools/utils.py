@@ -13,6 +13,7 @@ from osteoid import Skeleton
 import pandas as pd
 from pathlib import Path
 import platform
+from pprint import pprint
 from scipy.spatial import Delaunay, cKDTree
 import sys
 import time
@@ -2499,6 +2500,45 @@ def get_svs_from_seg(
 
     return sv_ids
 
+def get_volume_center_coords(
+    img_source, 
+    coord_res
+):
+    """
+    Gets the centerpoint of a neuroglancer volume using the source url of its image layer.
+
+    Args:
+        img_source (str):
+            the source url for the image layer of the neuroglancer volume
+            e.g. "precomputed://gs://seunglab_lee_fly_cns_001_alignment/aligned/v0" 
+            for the "brain_and_nerve_cord" datatack
+        coord_res (list of 3 ints):
+            the desired voxel resolution of the centerpoint coordinates
+            e.g. [4,4,45] for vieweing "brain_and_nerve_cord" using spelunker
+
+    Returns:
+        center (list of 3 ints):
+            the coordintes of the volume's centerpoint in the desired resolution
+            formatted as a list of 3 integers for the x, y, and z position values
+            e.g. [x, y, z]
+    """
+
+    # creates a cloudvolume object using the image source url
+    vol = cloudvolume.CloudVolume(img_source, mip=0)
+
+    # gets the centerpoint of the volume in the volume's native resolution
+    center_vol_res = vol.bounds.center()
+
+    # converts the native resolution to nanometer resolution, i.e. [1,1,1]
+    center_nm_res = center_vol_res * vol.resolution
+
+    # converts the nanometer resolution to the desired output resolution
+    center_viewer_res = center_nm_res / coord_res
+
+    # converts the output from floats to integers
+    center = list(map(int,center_viewer_res))
+
+    return center
 
 def gsheet_add_column(
     sheet_key,
@@ -2507,6 +2547,8 @@ def gsheet_add_column(
     oauth=False,
     cred_path_override=None,
     oauth_user_override=None,
+    hyperlinks=False,
+    custom_link_text=None,
 ):
     """
     Adds a list as a column to a tab in a google sheet.
@@ -2537,6 +2579,14 @@ def gsheet_add_column(
             optionally override the default location where gspread looks for oauth authorized user file with a custom path
             must be absolute path
             only necessary for oauth, not service account
+        hyperlinks (bool, optional, default=False):
+            whether or not the values in col_data are meant to be clickable hyperlinks
+            if set to True, will convert string links to clickable google sheet formula
+        custom_link_text (string, optional, default=None):
+            setting this to a string while hyperlinks is set to True will cause all links show the desired text
+            default value of None causes links to display actual urls
+            e.g. setting this to 'Neuroglancer Link' would cause all links in the column to display the text 'Neuroglancer Link', while
+            leaving it as the default None would cause all links to display their individual urls
     """
 
     # makes Google sheets authentication credentials object
@@ -2555,8 +2605,27 @@ def gsheet_add_column(
     # gets number of first empty column
     col = len(tab.row_values(1)) + 1
 
+    # handles behavior for column of hyperlinks to ensure clickability
+    if hyperlinks == False:
+        vio = "RAW"
+    elif hyperlinks == True:
+        vio = "USER_ENTERED"
+        # converts list of string links into formulas that become clickable
+        if custom_link_text == None:
+            col_data = [
+                '=HYPERLINK("'+link+'","'+link+'")' for link in col_data
+            ]
+        else:
+            col_data = [
+                '=HYPERLINK("'+link+'","'+custom_link_text+'")' for link in col_data
+            ]
+
     # adds column data to sheet
-    tab.insert_cols(values=[col_data], col=col)
+    tab.insert_cols(
+        values=[col_data], 
+        col=col,
+        value_input_option = vio,
+    )
 
 
 def gsheet_add_row(
@@ -5162,7 +5231,7 @@ def make_ng_link(
         if custom_mesh_opacity < 1.0:
             custom_mesh_layer_dict["objectAlpha"] = custom_mesh_opacity
 
-        # adds custom mesh alyer to layer list
+        # adds custom mesh layer to layer list
         layers.append(custom_mesh_layer_dict)
 
     # builds state dict
