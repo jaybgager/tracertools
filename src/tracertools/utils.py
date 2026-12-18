@@ -22,6 +22,7 @@ from tracertools.configs import get_config, get_supported_configs, get_table_for
 import trimesh
 from urllib.error import HTTPError
 from urllib.parse import quote
+import webknossos
 
 
 def bucket_convert_colons(
@@ -568,6 +569,36 @@ def calc_bbox_corners_from_center(
     corners = [min_point, max_point]
 
     return corners
+
+
+def calc_bbox_vol(bbox, resolution):
+    """
+    Calculates 3D volume of a bounding box.
+
+    Args:
+        bbox ((2,3)-shape array of ints):
+            the voxel coordinates of the bounding box corners
+            i.e. [[Xmin, Ymin, Zmin], [Xmax, Ymax, Zmax]]
+        resolution ((3)-shape array of ints):
+            the voxel resolution in each dimension of the coordinates
+            e.g. [4,4,45] for the "brain_and_nerve_cord" datastack
+
+    Returns:
+        volume (float):
+            the 3D volume of the bounding box in the same units as the voxel resolution
+            e.g. if the resolution is 4x4x45nm the output will be in cubic nm
+    """
+
+    # calculates length, width, and height and adjusts for resolution scaling
+    l = abs(bbox[1][0] - bbox[0][0]) * resolution[0]
+    w = abs(bbox[1][1] - bbox[0][1]) * resolution[1]
+    h = abs(bbox[1][2] - bbox[0][2]) * resolution[2]
+    
+    # calculates volume
+    volume = l * w * h
+
+    return volume
+
 
 def calc_line_triangle_intersect(
     line,
@@ -1252,6 +1283,221 @@ def check_seg_proofread_status(
     return out_list
 
 
+def combine_nml_skeletons(
+    folder_path,
+    output_name = "combined_skeletons.nml",
+    output_folder = None,
+    separate_groups = False,
+    group_names = None,
+    color_by_group = False,
+    color_value_variation = 0.66
+):
+    """
+    Combine the skeletons from multiple webknossos nml files into a single nml file.
+
+    Args:
+        folder_path (str):
+            the absolute path to the folder containing the nml files to be combined
+        output_name (str, optional, default = "combined_skeletons.nml")
+            the name you want the nml file containing the combined skeletons to have
+            .nml extension will be added if not included
+        output_folder (str, optional, default = None):
+            can be used to set the directory where the output nml file will be saved
+            trailing slash will be added if not included
+            default None will use the same folder as the input files
+        separate groups (bool, optional, default = False):
+            whether or not to separate the skeletons from the input files into subgroups in the output file
+        group_names (list of str, optional, default = None):
+            if separate_groups = True, you can pass a list of group names with this argument
+            files will always be listed in alphabetical order of file name
+            default None will give generic numeric naming, i.e. "group_1", "group_2"...
+            if list length doesn't match number of files in input folder, defaults to numeric naming
+        color_by_group (bool, optional, default = False):
+            if separate_groups = True, this can be used to set each group to a specific color
+            useful for comparing different sources
+        color_value_variation (float between 0.0 and 1.0, optional, default = 0.66):
+            if separate_groups and color_by_group are True, this can be used to vary color value for visual separation
+            0.0 = all max value of base hue (no variation), 1.0 = black to max value of base hue
+            recommended values between 0.33 and 0.66
+            values above 0.66 may produce less helpful variation (very dark colors will seem similar to one another)
+
+    Returns:
+        saves output nml file in requested location with requested name
+    """
+  
+    # ensures folder path ends in slash
+    if folder_path[-1] != "/":
+        folder_path += "/"
+
+    # gets list of absolute file paths for catacombs to be combined
+    # files will always be in alphabetical order
+    file_paths = [
+        folder_path + name for name in sorted(os.listdir(folder_path))
+        if os.path.isfile(os.path.join(folder_path, name))
+    ]
+
+    # generates sample skeleton to pull metadata from
+    sample_skeleton = webknossos.Skeleton.load(file_paths[0])
+
+    metadata_anno = webknossos.Annotation(
+        name = sample_skeleton.name,
+        dataset_name = sample_skeleton.dataset_name,
+        voxel_size = sample_skeleton.voxel_size,
+        description = sample_skeleton.description,
+        organization_id = sample_skeleton.organization_id,
+    )
+
+    # creates webknossos "Skeleton" object
+    # this is actually a collection of multiple groups of multiple skeleton trees
+    catacombs = metadata_anno.skeleton
+
+    # gets skeleton objects for each file in the input folder
+    input_skeletons = [webknossos.Skeleton.load(file_path) for file_path in file_paths]
+
+    # handles ungrouped combination
+    # adds each tree from each input Skeleton object to main catacombs Skeleton object
+    if separate_groups == False:
+        for input_skeleton in input_skeletons:
+            for skeleton_tree in input_skeleton.trees:
+                catacombs.add_tree(skeleton_tree)
+
+    # handles grouping if requested
+    elif separate_groups == True:
+        
+        # handles cases where number of names doesn't match number of files
+        if group_names != None and len(group_names) != len(file_paths):
+            print(f"Number of group names ({len(group_names)}) didn't match number of files ({len(file_paths)}). Automatic group numbering was used instead.")
+            group_names = None
+        
+        # handles automatic group numbering
+        if group_names == None:
+            group_names = ["group_" + str(i+1) for i in range(len(file_paths))]
+
+        # creates groups inside of main catacombs Skeleton object
+        # and adds skeleton trees from each input Skeleton object to respective group
+        for group_name, input_skeleton in zip(group_names, input_skeletons):
+            
+            # makes temp variable to represent group
+            # doing so also creates the group
+            group = catacombs.add_group(group_name)
+
+            # adds trees from input skeleton to catacombs group
+            # lamba key ensures alphabetical order
+            for skeleton_tree in sorted(input_skeleton.trees, key=lambda tree_object: tree_object.name):
+                group.add_tree(skeleton_tree)
+
+        # handles behavior for group-based color coding
+        if color_by_group == True:
+
+            # gets number of skeletons in each group
+            # lambda key ensures list of Group objects stays in alphabetical order by name
+            skeleton_counts = [
+                len(list(skeleton_group.trees)) for skeleton_group in sorted(
+                    catacombs.groups, key=lambda group_object: group_object.name
+                )
+            ]
+
+            # generates base hue list
+            hex_hues = make_color_list(len(group_names))
+
+            # converts hex colors to rgba list where each channel is 0-1
+            rgba_hues = [
+                [
+                    int(hue[1:3],16)/255, 
+                    int(hue[3:5],16)/255, 
+                    int(hue[5:],16)/255, 
+                    1.0,
+                ] for hue in hex_hues
+            ]
+
+            # defines function to vary value (lightness/darkness) by number of skeletons in group
+            def _split_rgba_hue_values(rgba_hue, values):
+                """
+                Generates a list of rgba colors with varied values from a base hue.
+
+                Args:
+                    rgba_hue (list of 4 floats):
+                        the base hue to vary the value of with channels for [red, green, blue, alpha]
+                    values (int):
+                        how many values you want
+                
+                Returns:
+                    rgba_colors (list of lists of 4 floats):
+                        a list of all the rgba colors with the same hue 
+                        length is the requested number of value steps
+                """
+
+                # returns the input hue if there's only 1 skeleton in the list
+                if values == 1:
+                    return [rgba_hue]
+
+                # calculates amount to step up each value
+                value_step = color_value_variation / (values - 1)
+
+                # calculates value multipliers based on step size and number
+                # value_multipliers = [(1 - color_value_variation) + value_step * n for n in range(values)]
+                value_multipliers = [1 - value_step * n for n in range(values)]
+
+                # splits base hue into component channels
+                r, g, b, a = rgba_hue
+
+                # generates r, g, b, and a value lists
+                r_values = [r * value_multiplier for value_multiplier in value_multipliers]
+                g_values = [g * value_multiplier for value_multiplier in value_multipliers]
+                b_values = [b * value_multiplier for value_multiplier in value_multipliers]
+                a_values = [1.0 for value_multiplier in value_multipliers]
+
+                # recombines rgba values into output color list
+                rgba_colors = [
+                    [
+                        r_val, 
+                        g_val, 
+                        b_val, 
+                        a_val
+                    ] for r_val, g_val, b_val, a_val in zip(
+                        r_values, 
+                        g_values, 
+                        b_values, 
+                        a_values
+                    )
+                ]
+
+                return rgba_colors
+
+            # makes rgba value-varied color list based on skeleton number for each group
+            rgba_colors =  [
+                _split_rgba_hue_values(
+                    rgba_hue = base_hue, 
+                    values = skeleton_count,
+                ) for base_hue, skeleton_count in zip(rgba_hues, skeleton_counts)
+            ]
+
+            # assigns generated colors to each skeleton tree
+            for group, hue_values in zip(sorted(catacombs.groups, key=lambda group_object: group_object.name), rgba_colors):
+                for tree, hue_value in zip(sorted(group.trees, key=lambda tree_object: tree_object.name), hue_values):
+                    tree.color = hue_value
+    else:
+        raise ValueError(f"'separate_groups' argument value must be either True or False, not {separate_groups}")
+
+    # if no output folder chosen, defaults to input folder
+    if output_folder == None:
+            output_folder = folder_path
+
+    # ensures trailing slash on ouptut folder path
+    if output_folder[-1] !="/":
+        output_folder += "/"
+    
+    # ensures nml file extension is included in output name
+    if output_name[-4:] != ".nml":
+        output_name += ".nml"
+
+    # constructs output path from output folder and file name
+    output_path = output_folder + output_name
+
+    # saves output
+    catacombs.save(out_path = output_path)
+
+
 def convert_coord_res(
     point_coords, 
     res_current=[1, 1, 1], 
@@ -1283,6 +1529,91 @@ def convert_coord_res(
     ]
 
     return converted_point_coords
+
+
+def convert_dt_to_ts(dt, dt_format="%Y-%m-%d %H:%M:%S", microseconds=False):
+    """
+    Converts a datetime object or string to a unix timestamp.
+    
+    Args:
+        dt (datetime object or string):
+            a datetime object or a string formatted with the structure of one
+        dt_format (string, optional, default="%Y-%m-%d %H:%M:%S")
+            only necessary if the datetime is a string rather than a datetime object
+            the format the datetime string is in, common formatting codes include:
+            %Y - 4 digit year
+            %y - 2 digit year
+            %m - 1 or 2 digit month (e.g. October = "10")
+            %B - month name (e.g. "October")
+            %b - 3 letter month abbreviation (e.g "Oct")
+            %d - 1 or 2 digit day
+            %H - 1 or 2 digit hour (24 hour notation, e.g. 1pm = "13")
+            %S - 1 or 2 digit second
+            %f - 6 digit microsecond
+            %z - UTC offset (e.g. "+0100")
+            %Z - 3 letter timezone (e.g. eastern standard time = "EST")
+            Any character can be used for separators, but common choices include "/", "-", ":", " ", and "."
+            By default, this function assumes you're using the full datetime in year/month/day to the second
+            with "/" for the date separators, a space for the separation between the date and time, 
+            and ":" for the hour and minute separators (e.g "2026-10-21 10:58:06") 
+            for which the formatting string is "%Y-%m-%d %H:%M:%S"
+            A full list of formatting codes can be found here: https://www.w3schools.com/python/gloss_python_date_format_codes.asp
+            Because unix timestamps are always in seconds, any microsecond value passed will be rounded
+        microseconds (bool, optional, default=False):
+            what level of precision to use for the output timestamp, default is seconds
+            if set to true, will return integer representing microseconds instead of seconds
+
+    Returns:
+        ts (int):
+            unix timestamp as an integer
+    """
+
+    if isinstance(dt, str):
+        dt = datetime.datetime.strptime(dt, dt_format)
+
+    # converts datetime object into unix timestamp as float
+    ts = dt.timestamp()
+
+    # adjusts for microsecond format
+    if microseconds == True:
+        ts *= 1000000
+
+    # converts float to integer
+    ts = int(ts)
+
+    return ts
+
+def convert_ts_to_dt(ts, microseconds=False):
+    """
+    Converts a unix timestamp in seconds or microseconds to a datetime object.
+
+    Args:
+        ts (str, int, or float):
+            unix timestamp as a string, integer, or float
+        microseconds (bool, optional, default=False):
+            whether or not the input value is in microseconds
+            default value of False assumes seconds
+            Only necessary when passing an integer microsecond value,
+            not for floats with microseconds after the decimal point
+    
+    Returns:
+        dt (datetime object):
+            the timestamp converted into a datetime object
+            default output format is "%Y-%m-%d %H:%M:%S" (e.g "2026-10-21 10:58:06")
+            microseconds will be added if microseconds=True is used (e.g "2026-10-21 10:58:06.154862")
+    """
+
+    # ensures string input is converted to to float
+    ts = float(ts)
+
+    # converts microseconds
+    if microseconds == True:
+        ts /= 1000000
+
+    # converts ts to dt object
+    dt = datetime.datetime.fromtimestamp(ts)
+
+    return dt
 
 
 def count_synapses(
@@ -1485,52 +1816,6 @@ def count_user_sv_contribution(
     counts = {user: len(user_svs[user]) for user in users}
 
     return counts
-
-# def fix_mesh_error(
-#     datastack, 
-#     seg_id, 
-#     bbox,
-# ):
-#     """
-#     Tries to fix a mesh issue by remeshing a specific chunk of a specific neuron.
-
-#     WARNING: THIS FUNCTION IS CURRENTLY BROKEN
-
-#     Args:
-#         datastack (str):
-#             name of CAVE datastack you're working with as a string
-#             e.g. "brain_and_nerve_cord"
-#         seg_id (int)
-#             segment id of the neuron you want to remesh
-#         bbox (list of lists of ints):
-#             xyz coords of bounding box annotation corners for the region of space you want to remesh
-#             e.g. [[x1,y1,z1],[x2,y2,z2]]
-#     """
-
-#     # gets config dict
-#     config = get_config(datastack=datastack)
-
-#     # sets resolution using config
-#     res = config["viewer_res"]
-
-#     # converts bbox corner point coords to nanometer resolution
-#     bbox = [tt.convert_coord_res(bound,res_current=res) for bound in bbox]
-
-#     # converts bbox coords into correct format for get_leaves method
-#     bbox_bounds = np.array([sorted([c1, c2]) for c1, c2 in zip(bbox[0], bbox[1])])
-
-#     # sets cave client
-#     client = CAVEclient(datastack)
-
-#     # gets L2 node IDs
-#     L2_ids = client.chunkedgraph.get_leaves(
-#         root_id=seg_id, 
-#         bounds=bbox_bounds, 
-#         stop_layer=2
-#     )
-
-#     # remeshes the selected neuron in the selected region
-#     client.chunkedgraph.remesh_level2_chunks(chunk_ids=L2_ids)
 
 
 def get_anno_array_from_state_file(
@@ -3175,175 +3460,6 @@ def host_ng_volume_locally(volume_path):
     volume.viewer()
 
 
-def make_anno_layer(
-    datastack,
-    annotations,
-    layer_type,
-    layer_name,
-    layer_color=None,
-    descriptions=[],
-    linked_segs=[],
-    linked_seg_layer_name=None,
-):
-    """
-    Converts a list of annotations into a neuroglancer-format dictionary for an annotation layer.
-
-    Args:
-        datatack (str):
-            the name of the datastack the annotations are for 
-            e.g. "brain_and_nerve_cord"
-        annotations (list):
-            a list of all the annotations formatted correctly for the type
-            structure varies depending on annotation type (point, line, etc.)
-        layer_type (str):
-            the type of annotations in the layer
-            supported types are "point", "line", "bbox", "sphere"/"ellipsoid", "polyline", and "mixed"
-        layer_name (str):
-            the name you want the layer to have in neuroglancer
-        layer_color (str, optional, default=None):
-            if a hexadecimal value is passed as a string (e.g. "#00FF00"), this will be the color of the annotations
-        descriptions (list of str, optional, default=[]):
-            list of annotation descriptions, length must match list of annotations
-        linked_segs (list, optional, default=[]):
-            list of segment IDs to link annotations to, must be same length as list of annotations
-            structure varies based on what type of annotation is used
-        linked_seg_layer_name (str, optional, default=None):
-            the name of the segmentation layer if one is to be linked tot he annotations
-
-    Returns:
-        anno_layer_dict (dict):
-            dictionary for an annotation layer of the appropriate type
-            structured to work with neuroglancer JSON state format
-    """
-
-    if len(linked_segs) > 0 and linked_seg_layer_name == None:
-        raise Exception(
-            "If linked segmentation is passed, you must also pass the name of the segmentation layer to be linked using the linked_seg_layer_name argument."
-        )
-
-    # makes an empty list to fill with annotation dictionaries
-    anno_dict_list = []
-
-    # creates numbering variable for annotation id assignment
-    id_num = 0
-
-    # populates anno_dict_list with annotation dicts
-    for entry_index, entry in enumerate(annotations):
-        # handles mixed annotation layers
-        if layer_type == "mixed":
-            anno = entry[0]
-            anno_type = entry[1]
-        # handles monotype layers
-        else:
-            anno = entry
-            anno_type = layer_type
-
-        # adds one to id_num to create layer-unique id for this annotation
-        id_num += 1
-
-        # appends correctly-formatted dict for each annotation
-        if anno_type == "point":
-            anno_dict_list.append(
-                {
-                    "point": anno,
-                    "type": "point",
-                    "id": str(id_num),
-                }
-            )
-        elif anno_type == "line":
-            anno_dict_list.append(
-                {
-                    "pointA": anno[0],
-                    "pointB": anno[1],
-                    "type": "line",
-                    "id": str(id_num),
-                }
-            )
-        elif anno_type == "bbox":
-            anno_dict_list.append(
-                {
-                    "pointA": anno[0],
-                    "pointB": anno[1],
-                    "type": "axis_aligned_bounding_box",
-                    "id": str(id_num),
-                }
-            )
-        elif anno_type == "sphere" or anno_type == "ellipsoid":
-            anno_dict_list.append(
-                {
-                    "center": anno[0],
-                    "radii": anno[1],
-                    "type": "ellipsoid",
-                    "id": str(id_num),
-                }
-            )
-        elif anno_type == "polyline":
-            anno_dict_list.append(
-                {
-                    "points": anno,
-                    "type": "polyline",
-                    "id": str(id_num),
-                }
-            )
-        # handles bad type annotation types
-        else:
-            if layer_type != "mixed":
-                raise ValueError(
-                    f"The value '{layer_type}' is invalid for the 'layer_type' argument. It must be one of the following: 'point', 'line', 'bbox', 'sphere' or 'ellipsoid' (these two return the same result), 'polyline', or 'mixed'."
-                )
-            else:
-                raise ValueError(
-                    f"The value '{anno_type}' is invalid for the annotation type of annotation at index {entry_index}. It must be one of the following: 'point', 'line', 'bbox', 'sphere' or 'ellipsoid' (these two return the same result), or 'polyline'."
-                )
-
-    # handles descriptions and linked segmentation
-    for i, anno_dict in enumerate(anno_dict_list):
-
-        # adds annotation descriptions if passed
-        if len(descriptions) > 0:
-            anno_dict["description"] = descriptions[i]
-
-        # adds linked segmentation ids if passed
-        if len(linked_segs) > 0:
-            if type(linked_segs[0]) == list:
-                anno_dict["segments"] = [list(map(str, linked_segs[i]))]
-            else:
-                anno_dict["segments"] = [str(linked_segs[i])]
-
-    # gets config for chosen datastack
-    config = get_config(datastack=datastack)
-
-    # sets voxel scale dimensions using config
-    dims = {
-        "x": [config["viewer_res"][0] * 1e-9, "m"],
-        "y": [config["viewer_res"][1] * 1e-9, "m"],
-        "z": [config["viewer_res"][2] * 1e-9, "m"],
-    }
-
-    # make output layer dict
-    anno_layer_dict = {
-        "annotations": anno_dict_list,
-        "name": layer_name,
-        "source": {
-            "transform": {"outputDimensions": dims},
-            "url": "local://annotations",
-        },
-        "tab": "annotations",
-        "type": "annotation",
-    }
-
-    # sets custom annotation color if passed
-    if layer_color is not None:
-        anno_layer_dict["annotationColor"] = layer_color
-
-    # turns on linked segmentation if requested
-    if len(linked_segs) > 0:
-        anno_layer_dict["linkedSegmentationLayer"] = {"segments": linked_seg_layer_name}
-        anno_layer_dict["filterBySegmentation"] = ["segments"]
-
-    return anno_layer_dict
-
-
 def make_bucket_volume_from_obj(datastack, obj_path, bucket_path):
     """
     Converts a locally-stored OBJ file into a neuroglancer volume on a remote cloudfiles-managed bucket.
@@ -3713,7 +3829,7 @@ def make_edits_link(datastack, seg_id, separate_layers=False):
             descriptions.append(desc)
 
         # creates unlinked layer
-        unlinked_layer = make_anno_layer(
+        unlinked_layer = make_ng_layer_anno(
             datastack=datastack,
             annotations=coords,
             layer_type="line",
@@ -3726,7 +3842,7 @@ def make_edits_link(datastack, seg_id, separate_layers=False):
 
         # if linked layer requested, makes and adds to layers list
         if linked == True:
-            linked_layer = make_anno_layer(
+            linked_layer = make_ng_layer_anno(
                 datastack=datastack,
                 annotations=coords,
                 layer_type="line",
@@ -3776,8 +3892,8 @@ def make_edits_link(datastack, seg_id, separate_layers=False):
     link = make_ng_link(
         datastack=datastack,
         seg_ids=[seg_id, original_seg],
-        anno_layers=anno_layers,
-        region_meshes=False,
+        custom_layers=anno_layers,
+        stack_mesh=False,
         seg_colors=["#00ffff", "#ff0000"],  # sets original seg to red, final to cyan #
         seg_opacity=0.99,  # makes segs translucent to grey out overlap #
     )
@@ -3844,583 +3960,6 @@ def make_local_volume_from_obj(datastack, obj_path, output_path):
 
 
 def make_mesh_from_points(
-    datastack,
-    share_url,
-    bucket_path,
-    alphas=None,
-    auto_grow=True,
-    save_objs=False,
-    obj_path=None,
-    print_alphas=False,
-    nokura=True,
-    smooth_mesh=0,
-    smooth_submesh=0,
-    decimate_mesh=0.0,
-    decimate_submesh=0.0,
-    autotighten=True,
-):
-    """
-    Generates a bucket-hosted NG mesh from a shortlink of point annotations and returns a shortlink to it.
-
-    !!!WARNING!!!: This function is extremely experimental and may break easily. 
-    Currently only works with BANC dataset and hosting from nokura princeton server
-    Generates a neuroglancer legacy-format volume with one single-resolution unsharded mesh made by combining
-    all the point annotation layers within a neuroglancer json state pulled from a shortened spelunker-format 
-    state url, uploads this volume to a bucket, and generates a neuroglancer link to the result.
-    Optionally save the submeshes created for each layer and the final mesh as OBJ files.
-
-    Args:
-        datastack (str):
-            the name of the datastack the state url is from
-            e.g. 'brain_and_nerve_cord'
-            for a list of currently-supported datastacks use get_supported_configs()
-        share_url (str):
-            the shortened spelunker url of a NG state
-        bucket_path (str):
-            the absolute path where you want the volume to be hosted on a bucket
-            last folder name will be the volume folder
-            will create new folders where none exist
-            currently set to work with nokura by default
-            if using non-nokura bucket, must set nokura argument to False
-        alphas (list of floats or ints, optional, default=None):
-            the alpha shape values you want to use for each submesh made from a point annotation layer
-            length must match number of point annotation layers in share url
-            passing an alpha value of None will attempt to generate one automatically
-            the default value of None sets all the individual list values to None
-        auto_grow (bool, optional, default=True):
-            default value of True allows for iterative increase of alpha until a watertight mesh is produced
-            if set to False, will only try first alpha value for each submesh, which is prone to failure
-        save_objs (bool, optional, default=False):
-            if True, will save an OBJ file for each of the submeshes and the final mesh
-            saves in location specified by obj_path argument
-        obj_path (str, optional, default=None):
-            the absolute path to the folder where you want OBJ files produced by the save_objs=True toggle
-            default value of None attempts to find default home/Downloads folder
-        print_alphas (bool, optional, default=False):
-            if set to True, will print out starting and ending alpha values for each submesh
-            useful for testing and troubleshooting
-        nokura (bool, optional, default=True):
-            whether or not the bucket being used is the Princeton nokura server
-            by default, modifies passed bucket address to public-facing host format for nokura
-            if using non-nokura bucket, must be set to False
-        smooth_mesh (int, optional, default=0):
-            how many iterations of smoothing to apply to the final mesh
-            uses trimesh laplacian smoothing operation with taubin filtering
-            occurs before decimation
-            passing a float will drop the decimal point
-        smooth_submesh (int, optional, default=0):
-            how many iterations of smoothing to apply to the submeshes
-            uses trimesh laplacian smoothing operation with taubin filtering
-            occurs before decimation
-            passing a float will drop the decimal point
-        decimate_mesh (float, optional, default=0.0):
-            if set to value between 0.0 and 1.0, will attempt to reduce the number of final mesh faces by this proportion
-            e.g. a value of 0.3 would try to reduce a 100-face mesh to 30 faces
-            occurs after smoothing
-        decimate_submesh (float, optional, default=0.0):
-            if set to value between 0.0 and 1.0, will attempt to reduce the number of submesh faces by this proportion
-            e.g. a value of 0.3 would try to reduce a 100-face mesh to 30 faces
-            occurs after smoothing
-        autotighten (bool, optional, default=True):
-            whether or not to automatically tighten each submesh as much as possible
-            works by iteratively trying an alpha value of the average of the last failed and last successful alphas
-            until last failed and last successful are less than 1 apart
-
-
-    Returns:
-        link (str):
-            the shortened link to the spelunker NG state containing the final mesh
-            includes all the annotation layers that created it for inspecting accuracy
-            mesh layer name includes final alpha values used for each submesh
-
-        In addition to returning the link, this function also saves a neuroglancer legacy-format volume
-        containing a single-resolution mesh on the specified bucket. This is required to generate the link,
-        as it serves aas the host for the mesh layer. It also optionally saves OBJ files
-        for each submesh and the final mesh if the save_objs argument is set to True.
-    """
-
-    # sets coordinate resolution and chunk size for volume
-    chunk_size = [512, 512, 16] 
-
-    # sets client using datastack name
-    client = CAVEclient(datastack)
-
-    # splits share url into components between slashes
-    split_url = share_url.split("/")
-
-    # gets state ID, which is always last component
-    state_id = int(split_url[-1])
-
-    # retreives JSON from state server using state ID
-    json_dict = client.state.get_state_json(state_id)
-
-    # gets config info dict for chosen datastack
-    try:
-        config = get_config(datastack=datastack)
-    except KeyError:
-        raise KeyError(
-            "The datastack name isn't in the list of currently-supported configs. To see a list of currently-supported datastack names, use the get_supported_configs() function."
-        )
-
-    # pulls voxel xyz dimensions from config dict
-    resolution = config["viewer_res"]
-
-    # makes empty list to fill with annotation layer names
-    layer_names = []
-
-    # selectively gets layer names from JSON state file
-    for layer in json_dict["layers"]:
-        # avoids archived and hidden layers
-        if "archived" not in layer:
-            if "visible" not in layer:
-                # avoids non-annotation layers
-                if layer["type"] == "annotation":
-                    # avoids empty annotation layers
-                    if len(layer["annotations"]) > 0:
-                        # avoids non-point annotation layers
-                        if layer["tool"] == "annotatePoint":
-                            layer_names.append(layer["name"])
-
-    # makes empty list to fill with point arrays
-    point_arrays = []
-
-    # iterates through layer names and generates an obj for each
-    for layer_name in layer_names:
-
-        # searches the full dict for the annotation layer specified and pulls it out as a separate list
-        for layer in json_dict["layers"]:
-            if layer["name"] == layer_name:
-                anno_raw_list = layer["annotations"]
-
-        # creates an empty list to fill with points
-        points = []
-
-        # pulls the actual coordinate info out of the layer list
-        for anno in anno_raw_list:
-            points.append(anno["point"])
-
-        # converts points list to numpy array
-        points = np.array(points)
-
-        # converts coords to numpy array of nm-resolution point coord numpy arrays
-        nm_points = np.array(
-            [
-                convert_coord_res(
-                    point_coords=point, res_current=resolution, res_desired=[1, 1, 1]
-                )
-                for point in points
-            ]
-        )
-
-        # adds point array to list
-        point_arrays.append(nm_points)
-
-    # makes empty list to populate with meshes
-    meshes = []
-
-    # if no alpha list passed, generates list of None values matched to length of meshes
-    if alphas == None:
-        alphas = [None for points in point_arrays]
-
-    # makes empty list to fill with point clouds for anno layers
-    point_clouds = []
-
-    # makes empty list to fill with chosen alpha values
-    chosen_alphas = []
-
-    # sets counter for alpha printouts #
-    alpha_count = 1
-
-    # generates mesh for each points annotation layer in json state
-    for points, alpha in zip(point_arrays, alphas):
-
-        # makes version of points in viewer resolution for final link anno layer
-        # appends to list of point clouds
-        point_clouds.append(
-            [[point[0] / 4, point[1] / 4, point[2] / 45] for point in points]
-        )
-
-        # defines function to generate list of verts, faces, and alpha value for mesh
-        def _alpha_shape_3d(points, alpha=None, auto_grow=True, max_iters=15):
-            """3D alpha shape (concave hull) via Delaunay tetrahedralization."""
-
-            # ensures points are formatted as array of floats
-            points = np.asarray(points, dtype=float)
-
-            # uses Delaunay "triangulation" to generate "triangulation" map
-            # tess is a Delaunay object made of "simplices" (triangles in 2D)
-            # Delaunay objects made from 3D coords will generate tetrahedron simplices
-            # simplices are stored as index numbers of vertices in original list
-            # https://thearn.github.io/docs/generated/scipy.spatial.Delaunay.html
-            # https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.Delaunay.html
-            tess = Delaunay(points)
-
-            # gets numpy array of simplices from Delaunay object
-            tets = points[tess.simplices]
-
-            def _tet_circumradii(tetras):
-
-                # makes array of first vertex in each tetra
-                p0 = tetras[:, 0]
-                # makes array of directed a-vectors from second to first vertices
-                a = tetras[:, 1] - p0
-                # makes array of directed b-vectors from third to first vertices
-                b = tetras[:, 2] - p0
-                # makes array of directed c-vectors from fourth to first vertices
-                c = tetras[:, 3] - p0
-
-                # makes new array with columns for a-, b-, and c-vectors
-                # this serves as the coefficient matrix
-                A = np.stack([a, b, c], axis=1)
-
-                # makes a new array with columns for the sum of the squared vector distances for each vector
-                # each row corresponds to a tetra's halved [a-vector square sum, b..., c...]
-                # this is called the right-hand (Riemann) sum
-                rhs = 0.5 * np.stack(
-                    [(a * a).sum(1), (b * b).sum(1), (c * c).sum(1)], axis=1
-                )
-
-                try:
-                    # tries to use linear algebra solver to get solution vector x
-                    # feeds in coefficient matrix A and constant vector (normally called b) based on right-hand sums
-                    x = np.linalg.solve(A, rhs[..., None])[..., 0]
-                except np.linalg.LinAlgError:
-                    x = np.zeros_like(rhs)
-                    for i in range(A.shape[0]):
-                        try:
-                            x[i] = np.linalg.solve(A[i], rhs[i])
-                        except np.linalg.LinAlgError:
-                            x[i] = np.full(3, np.inf)
-                return np.linalg.norm(x, axis=1)
-
-            radii = _tet_circumradii(tetras=tets)
-
-            # if no alpha value submitted, sets default to
-            # 1.5x median distance between each point and nearest neighbor
-            if alpha is None:
-                kd = cKDTree(points)
-                nn_dist, _ = kd.query(points, k=2)
-                alpha = 1.5 * float(np.median(nn_dist[:, 1]))
-
-            # sets initial alpha value used
-            first_alpha = alpha
-
-            def _alpha_shape_once(points, tess, radii, alpha):
-                keep = tess.simplices[radii < alpha]
-                if len(keep) == 0:
-                    return None, None, 0
-                face_counter = Counter()
-                for tet in keep:
-                    for combo in ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)):
-                        face_counter[tuple(sorted(int(tet[i]) for i in combo))] += 1
-                faces = np.array(
-                    [f for f, c in face_counter.items() if c == 1], dtype=np.int64
-                )
-                if len(faces) == 0:
-                    return None, None, len(keep)
-                used = np.unique(faces.ravel())
-                remap = -np.ones(len(points), dtype=np.int64)
-                remap[used] = np.arange(len(used))
-                return points[used], remap[faces], len(keep)
-
-            # if auto_grow is set to False, only uses the first alpha value for each submesh and stops
-            if not auto_grow:
-                v, f, _ = _alpha_shape_once(points, tess, radii, alpha)
-                if v is None:
-                    raise ValueError(
-                        f"alpha={alpha:.1f} produced no boundary triangles."
-                    )
-                return v, f, alpha
-
-            single_piece = None
-
-            # sets variables for current and last alpha value for printing
-            cur_alpha = alpha
-            last_alpha = alpha
-
-            for _ in range(max_iters):
-                v, f, _ = _alpha_shape_once(points, tess, radii, cur_alpha)
-                if v is None:
-                    cur_alpha *= 1.5
-                    continue
-                m = trimesh.Trimesh(vertices=v, faces=f, process=False)
-                
-                # if mesh is single object
-                if m.body_count == 1:
-                    if single_piece is None:
-                        single_piece = (v, f, cur_alpha)
-                    
-                    # if mesh has no holes, fix normals and return
-                    if m.is_watertight:
-                        m.fix_normals()
-                        return np.asarray(m.vertices), np.asarray(m.faces), first_alpha, cur_alpha, last_alpha
-                # captures most recent alpha for printout
-                last_alpha = cur_alpha
-                cur_alpha *= 1.5
-
-            if single_piece is None:
-                raise ValueError(
-                    f"alpha shape failed to produce a single-component mesh up to {cur_alpha:.1f}."
-                )
-
-            return single_piece
-
-        # sets vertices, faces, and alpha value using alpha_shape_3d function
-        v, f, first_a, a, last_a = _alpha_shape_3d(points, alpha=alpha, auto_grow=auto_grow)
-
-        # handles autotightener behavior
-        if autotighten == True:
-
-            # sets variables for current best and last failed alphas
-            current_best = a
-            last_fail = last_a
-
-            # tries alpha that's halfway between last fail and current best
-            # if successful, halves range towards last fail
-            # if fail, tightens range towards current best
-            # stops when last fail is 1 less than current best
-            while current_best > (last_fail + 1):
-
-                # gets half difference between alphas
-                # dif = (current_best - last_fail) / 2
-
-                # sets new alpha to last failed plus half new
-                # new_a = last_fail + dif
-                new_a = (last_fail + current_best) / 2
-
-                v, f, dummy_first_a, a, last_a = _alpha_shape_3d(points, alpha=new_a, auto_grow=auto_grow)
-
-                # if successful, sets final alpha as new best
-                if a == last_a:
-                    current_best = a
-
-                # if unsuccessful, sets last alpha as last fail
-                else:
-                    last_fail = last_a
-
-            # reruns mesher using new tightened alpha
-            v, f, dummy_first_a, a, dummy_last_a = _alpha_shape_3d(points, alpha=current_best, auto_grow=auto_grow)
-
-        # adds whatever alpha value was used to chosen list
-        chosen_alphas.append(a)
-
-        # generates a trimesh object using vertices and faces
-        submesh = trimesh.Trimesh(vertices=v, faces=f, process=False)
-
-        # smooths submeshes if requested
-        if smooth_submesh > 0:
-            trimesh.smoothing.filter_taubin(submesh, lamb=0.5, nu=-0.53, iterations=int(smooth_submesh))
-
-        # if decimation value passed, decimate submesh
-        if 0.0 < decimate_submesh < 1.0:
-            
-            # sets target face number by multiplying current face number by decimation factor (min 4)
-            target = max(4, int(len(submesh.faces) * decimate_submesh))
-            
-            # stores current number of faces as f_before variable
-            f_before = len(submesh.faces)
-            
-            # attempts to use trimesh quadric decimation, prints error message on failure
-            try:
-                submesh = submesh.simplify_quadric_decimation(face_count=target)
-                print(f"Submesh {str(alpha_count)} decimation successful. {f_before} faces reduced to {len(submesh.faces)} faces.")
-            except Exception as e:
-                print(f"Submesh {str(alpha_count)} decimation failed: ({e}). Keeping un-decimated mesh with {len(submesh.faces)} faces.")
-        elif decimate_submesh != 0.0:
-            print("Submesh decimation failed, decimation value must be a float between 0.0 and 1.0")
-
-        # adds each mesh to the list of meshes
-        meshes.append(submesh)
-
-        # prints out intitial and final alpha values for troubleshooting output
-        if print_alphas == True:
-            print("Submesh", str(alpha_count), "alpha value started at", first_a, ", last failed at", last_a, ", and succeeded at", a)
-            print("Submesh", str(alpha_count), "has",len(f),"faces.")
-        
-        alpha_count += 1
-
-    # merges all submeshes into final mesh using manifold3d engine boolean union
-    # boolean operations only work on watertight manifold solids with positive volume
-    mesh = trimesh.boolean.boolean_manifold(meshes=meshes, operation="union")
-
-    # prints warning message if final mesh isn't watertight
-    if mesh.is_volume != True:
-        print("Final mesh is not a watertight manifold solid with postitive volume.")
-
-    # if smoothing value passed, smoothes mesh
-    if smooth_mesh > 0:
-        trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=int(smooth_mesh))
-
-    # if decimation value passed, decimate
-    if 0.0 < decimate_mesh < 1.0:
-        
-        # sets target face number by multiplying current face number by decimation factor (min 4)
-        target = max(4, int(len(mesh.faces) * decimate_mesh))
-        
-        # stores current number of faces as f_before variable
-        f_before = len(mesh.faces)
-        
-        # attempts to use trimesh quadric decimation, prints error message on failure
-        try:
-            mesh = mesh.simplify_quadric_decimation(face_count=target)
-            print(f"Mesh decimation successful. {f_before} faces reduced to {len(mesh.faces)} faces.")
-        except Exception as e:
-            print(f"Mesh decimation failed: ({e}). Keeping un-decimated mesh with {len(mesh.faces)} faces.")
-    elif decimate_mesh != 0.0:
-        print("Mesh decimation failed, decimation value must be a float between 0 and 1.0")
-
-    # handles obj save behavior if requested
-    if save_objs == True:
-
-        # tries to get the user's Downloads folder path if none specified #
-        if obj_path == None:
-            try:
-                obj_path = str(Path.home() / "Downloads")
-            except:
-                raise Exception(
-                    "Default download folder couldn't be found, please specify the absolute path to a folder using the 'obj_path' argument."
-                )
-
-        # adds trailing slash if not present
-        if obj_path[-1] != "/":
-            obj_path += "/"
-
-        # makes list of all submeshes and final mesh
-        export_meshes = meshes + [mesh]
-
-        # names and exports each mesh
-        for i in range(len(export_meshes)):
-
-            # handles naming difference for submeshes and final mesh
-            if i < len(export_meshes) - 1:
-                # creates obj export path from output_path
-                subpath = obj_path + "submesh_" + str(i + 1) + ".obj"
-            else:
-                subpath = obj_path + "final_mesh.obj"
-
-            # saves mesh as obj file at output path location
-            export_meshes[i].export(subpath, file_type="obj")
-        
-        # currently unused
-        # except:
-        #     raise Exception("OBJ save process failed.")
-
-    # calculates centerpoint from mesh boundaries
-    centerpoint = list(map(int, np.mean(mesh.bounds, axis=0)))
-
-    # converts centerpoint from nm to volume resolution
-    centerpoint = convert_coord_res(
-        point_coords=centerpoint, res_current=[1, 1, 1], res_desired=resolution
-    )
-
-    # gets volume size from config
-    volume_size = config["volume_size"]
-
-    # creates bucket paths for image and mesh folder
-    image_path = bucket_path
-    mesh_path = image_path + "/mesh"
-
-    # creates cloudfiles objects for volume image and mesh folders using bucket paths
-    image_cf = CloudFiles(image_path)
-    mesh_cf = CloudFiles(mesh_path)
-
-    # sets content for cloudvolume image info file
-    image_info = cloudvolume.CloudVolume.create_new_info(
-        num_channels=1,
-        layer_type="segmentation",
-        data_type="uint64",  # channel images might be 'uint8' #
-        # encoding options are raw, png, jpeg, compressed_segmentation, fpzip, kempressed, zfpc, compresso, crackle #
-        encoding="raw",  
-        resolution=resolution,
-        voxel_offset=[0, 0, 0],  # x,y,z offset in voxels from the origin #
-        mesh="mesh",
-        # pick a convenient size for your underlying chunk representation #
-        # powers of two are recommended, doesn't need to cover image exactly #
-        chunk_size=chunk_size,
-        volume_size=volume_size,
-    )
-
-    # sets content for precomputed legacy unsharded mesh info file
-    mesh_info = {
-        "@type": "neuroglancer_legacy_mesh",
-        "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
-    }
-
-    # adds volume info file to bucket
-    image_cf.put("info", json.dumps(image_info))
-
-    # adds mesh info file to bucket
-    mesh_cf.put("info", json.dumps(mesh_info))
-
-    # creates cloudvolume object using bucket image path
-    volume = cloudvolume.CloudVolume(image_path)
-
-    # creates cloudvolume mesh object using trimesh mesh
-    cv_format_mesh = cloudvolume.Mesh(vertices=mesh.vertices, faces=mesh.faces)
-
-    # gives the mesh a segment id of 1
-    cv_format_mesh.segid = 1
-
-    # adds the mesh into the volume's list of meshes,
-    # generates two files in 'mesh' folder
-    # one named '1:0', called the manifest file and
-    # one named "1:0:1.gz", called the fragment file #
-    volume.mesh.put(cv_format_mesh)
-
-    # corrects bucket address if host is nokura to public-facing format
-    if nokura == True:
-        bucket_path = "https://c10s.pni.princeton.edu/" + bucket_path[9:]
-
-    # adds neuroglancer format suffix to bucket path
-    mesh_source_url = (bucket_path + "|neuroglancer-precomputed:")
-
-    # creates empty list to fill with annotation layers
-    anno_layers = []
-
-    # creates empty list to fill with anno layer names
-    anno_layer_names = []
-
-    # creates empty string to fill with mesh name using alpha values
-    mesh_name = ""
-
-    # generates anno and mesh layer names
-    for i in range(len(chosen_alphas)):
-        anno_layer_names.append("m" + str(i + 1))
-        mesh_name += "m" + str(i + 1) + "a" + str(int(chosen_alphas[i])) + "_"
-
-    # drops trailing underscore from mesh name
-    mesh_name = mesh_name[:-1]
-
-    # creates spelunker-format annotation layer to feed into link builder and add to list
-    for point_cloud, layer_name in zip(point_clouds, anno_layer_names):
-        anno_layer = make_anno_layer(
-            datastack=datastack,
-            annotations=point_cloud,
-            layer_type="point",
-            layer_name=layer_name,
-        )
-        anno_layers.append(anno_layer)
-
-    # generates list of colors for annotation points based on number of layers
-    colors = make_color_list(len(anno_layers))
-
-    # sets colors of annotation layers based on number
-    for layer, color in zip(anno_layers, colors):
-        layer["annotationColor"] = color
-
-    # makes NG link using original anno points and hosted mesh
-    link = make_ng_link(
-        datastack=datastack,
-        anno_layers=anno_layers,
-        custom_mesh_source=mesh_source_url,
-        custom_mesh_name=mesh_name,
-        view_coords=centerpoint,
-    )
-
-    return link
-
-
-def make_mesh_from_points_experimental(
     datastack,
     share_url,
     bucket_path,
@@ -4986,7 +4525,7 @@ def make_mesh_from_points_experimental(
     mesh_source_url = (bucket_path + "|neuroglancer-precomputed:")
 
     # creates empty list to fill with annotation layers
-    anno_layers = []
+    layer_list = []
 
     # creates empty list to fill with anno layer names
     anno_layer_names = []
@@ -5004,27 +4543,36 @@ def make_mesh_from_points_experimental(
 
     # creates spelunker-format annotation layer to feed into link builder and add to list
     for point_cloud, layer_name in zip(point_clouds, anno_layer_names):
-        anno_layer = make_anno_layer(
+        anno_layer = make_ng_layer_anno(
             datastack=datastack,
             annotations=point_cloud,
             layer_type="point",
             layer_name=layer_name,
         )
-        anno_layers.append(anno_layer)
+        layer_list.append(anno_layer)
 
     # generates list of colors for annotation points based on number of layers
-    colors = make_color_list(len(anno_layers))
+    colors = make_color_list(len(layer_list))
 
     # sets colors of annotation layers based on number
-    for layer, color in zip(anno_layers, colors):
+    for layer, color in zip(layer_list, colors):
         layer["annotationColor"] = color
+
+    # makes mesh layer
+    mesh_layer = make_ng_layer_seg(
+        source = mesh_source_url,
+        layer_name = mesh_name,
+        seg_ids = ["1"],
+        starting_tab = "rendering"
+    )
+
+    # adds mesh layer to layer list
+    layer_list.append(mesh_layer)
 
     # makes NG link using original anno points and hosted mesh
     link = make_ng_link(
         datastack=datastack,
-        anno_layers=anno_layers,
-        custom_mesh_source=mesh_source_url,
-        custom_mesh_name=mesh_name,
+        custom_layers=layer_list,
         view_coords=centerpoint,
     )
 
@@ -5032,6 +4580,549 @@ def make_mesh_from_points_experimental(
 
 
 def make_ng_link(
+    datastack,    
+    seg_ids = None,
+    seg_opacity = 1.0,
+    seg_colors = None,
+    tracer_colors = False,
+    stack_mesh = False,
+    stack_mesh_on = True,
+    layer_bboxes_on = True,
+    image_bbox_color = None,
+    seg_bbox_color = None,
+    stack_mesh_bbox_color = None,
+    custom_layers = None,
+    turn_off_layers = None,
+    view_coords = None,
+    zoom_2d = None,
+    zoom_3d = None,
+    angle_3d = None,
+    panel_layout = "xy-3d",
+    show_slice = False,
+    viewer_site = None,
+    viewer_resolution = None,
+    bg_color_3d = None,
+    gpu_memory_limit = None,
+    system_memory_limit = None,
+    concurrent_chunk_requests = None,
+    adaptive_downsampling = True,
+    prefetching = True,
+    long_url = False,
+    print_state = False,
+    return_state = False,
+):
+    """
+    Generates a neuroglancer link from various starting parameters, see Args for details. 
+
+    Args:
+        datastack (str):
+            the name of the tracertools config-supported datastack to use as the base of the link
+            for a list of datastacks with current config support, use the get_supported_configs() function
+            to use custom datastack and pass all info manually, set this to None (useful for unsupported stacks)
+            if using custom datastack, at least one layer must be passed with the custom_layers argument
+        seg_ids (list of int or str, optional, default = None):
+            a list of segment IDs to select in the main segmentation layer
+            not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
+        seg_opacity (float, optional, default = 1.0):
+            sets segmentation 3D opacity between 0.0 (invisible) and 1.0 (opaque)
+            this is useful for doing segment proofreading comparisons, where the old seg is set to red (#FF0000)
+            and the proofread seg is set to cyan (#00FFFF); this causes the overlap to turn grey, showing added
+            regions as cyan and removed regions as red (any pair of directly complementary colors can be used)
+            not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
+        seg_colors (list of str, optional, default = None):
+            list of colors for selected segments as string-format hex values
+            length should match that of seg_ids list; if length is shorter than seg_ids will only recolor some ids, if longer will be clipped
+            e.g. seg_ids = [123, 456, 789] and seg_colors = ["#FF0000", "#00FF00", "#0000FF"] would
+            result in seg 123 being red, seg 456 being green, and seg 789 being blue 
+            not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
+            overrides tracer_colors option
+        tracer_colors (bool, optional, default = False):
+            if set to True, will recolor the segments in the first segmentation layer using the tracer-curated 
+            color palette from the make_color_list function
+            default value of False uses custom list if passed with seg_colors or default stack colors if not
+            overriden by seg_colors if any are passed
+        stack_mesh (bool, optional, default = False):
+            whether or not to include a layer with the whole stack mesh, if one exists
+            not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
+        stack_mesh_on (bool, optional, default = True):
+            whether or not to select the segment for the whole stack mesh
+            doesn't do anything if stack_mesh is set to False
+            not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
+        layer_bboxes_on (bool, optional, default = True):
+            whether or not to show bounding boxes for all image and segmentation layers
+        image_bbox_color (str, optional, default = None):
+            allows manually setting the color of the bounding box surrounding the image layer
+            by passing a string-format hexadecimal value (e.g. "#FF0000" for red)
+            not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
+        seg_bbox_color (str, optional, default = None):
+            allows manually setting the color of the bounding box surrounding the segmentation layer
+            by passing a string-format hexadecimal value (e.g. "#FF0000" for red)
+            not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
+        stack_mesh_bbox_color (str, optional, default = None)
+            allows manually setting the color of the bounding box surrounding the stack mesh layer if one is present
+            by passing a string-format hexadecimal value (e.g. "#FF0000" for red)
+            not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
+        custom_layers (list, optional, default = None):
+            allows you to pass in a list of dictionaries for any custom layers you want to add
+            these can be created manually or with the create_ng_img_layer, create_ng_seg_layer, and create_ng_anno_layer fuctions
+            if using custom datastack (i.e. datastack = None), you must pass at least one layer with this argument
+        turn_off_layers (list of ints, optional, default = None):
+            any numbers passed in this list will turn the corresponding layers off by default
+            e.g. [1, 3, 4] would turnt he visibility of the 1st, 3rd, and 4th layers off
+            overrides all other on/off toggles
+        view_coords (list of ints, optional, default = None):
+            allows you to set the starting position of the viewer using volume-resolution xyz coordinates
+            default value of None uses volume center
+        zoom_2d (int, optional, default = None):
+            the zoom level of the 2D image panel
+            default value of None uses stack default 2D zoom
+            default None with a custom stack results in a zoom of 5, which may be awkward for some stacks
+        zoom_3d (int, optional, default = None):
+            the zoom level of the 3D segmentation panel
+            default value of None uses stack default 3D zoom
+            default None with a custom stack results in a zoom of 10000, which may be awkward for some stacks
+        angle_3d (list of 4 float or int, optional, default = None):
+            the starting view angle of the 3D segmentation panel, expressed as a quaternion
+            each value must be between -1 and 1
+            default value of None uses stack default angle
+            default None with a custom stack results in [0, 1, 0, 0]
+        panel_layout (str, optional, default = "xy-3d"):
+            used to manually set which neuroglancer panels start visible, options include
+            "xy", "yz", "xz", "3d", "xy-3d", "yz-3d", "xz-3d", and "4panel-alt"
+        show_slice (bool, optional, default = False)
+            whether or not to show the 2d panel slice in the 3d panel
+        viewer_site (str, optional, default = None):
+            used to override datastack's default viewer site with custom viewer site hosting url
+            if default value is passed with custom datastack, https://spelunker.cave-explorer.org will be used
+        viewer_resolution (list of 3 ints, optional, default = None):
+            used to manually set the voxel dimensions of the viewer in nanometers per voxel
+        bg_color_3d (str, optional, default = None):
+            used to manually set the background color of the 3d panel by passing a hex value
+            e.g. "#FFFFFF" would result in a white background
+            default value of None uses whatever viewer default is (usually black)
+        gpu_memory_limit (int, optional, default = None):
+            used to manually set amount of GPU memory neuroglancer can use, in bytes
+            e.g. 1000000000 = 1 gigabyte of GPU memory
+            default value of None uses whatever viewer's default is, often 1GB
+            higher limits (e.g. 4000000000) may mitigate jumpiness or lag, 
+            but going too high may slow down other processes on your computer
+        system_memory_limit (int, optional, default = None):
+            used to manually set amount of system memory (RAM) neuroglancer can use, in bytes
+            e.g. 1000000000 = 1 gigabyte of RAM
+            default value of None uses whatever viewer's default is, often 1GB
+            higher limits (e.g. 4000000000) may mitigate jumpiness or lag, 
+            but going too high may slow down other processes on your computer
+        concurrent_chunk_requests (int, optional, default = None):
+            unclear, but this seems to control the number of chunks that can be loaded into memory at once
+            lowering it may help slow 2D loading, but reduce the range you can move before needing to load new chunks
+        adaptive_downsampling (bool, optional, default = True):
+            not entirely sure what this does, but you can try setting it to False if you're having loading issues
+        prefetching = (bool, optional, default = True):
+            not entirely sure what this does, but you can try setting it to False if you're having loading issues
+        long_url (bool, optional, default=False):
+            optional toggle to get the default long-form NG url as output instead of using a shortened link
+            automaticaly set to True for custom datastacks, whch have no link shortening service
+            long urls may be too long to paste into common message client with character limits, 
+            particularly if they have many annotations
+        print_state (bool, optional, default = False):
+            if set to True, the final state dictionary used to build the url will print
+            useful for troubleshooting
+        return_state (bool, optional, default = False):
+            if set to True, the function will return the final state dictionary instead of a url
+            useful for troubleshooting
+
+    Returns:
+        out_url (str):
+            the final neuroglancer url for the state you've built
+        
+        OR
+        
+        state (dict):
+            if return_state is set to True, the function will return the state as a dictionary instead of a url
+            this can be useful when troubleshooting issues with data, formatting, etc.
+    """
+
+    print("WARNING: The make_ng_link function was dramatically changed on 2026-12-17 and will likely break if used by calls written for the older version, which has been temporarily preserved as make_ng_link_old but is deprecated and will be removed in the future.")
+
+    # ensures empty lists passed are treated as None values
+    if custom_layers == []:
+        custom_layers = None
+    if seg_ids == []:
+        seg_ids = None
+    if seg_colors == []:
+        seg_colors = None
+    if turn_off_layers == []:
+        turn_off_layers = None
+    if view_coords == []:
+        view_coords = None
+    if angle_3d == []:
+        angle_3d = None
+    if viewer_resolution == []:
+        viewer_resolution = None
+
+    # makes list of old viewer sites to use for state format compatibility later
+    old_viewers = [
+        "https://ngl.flywire.ai/",
+        "https://neuromancer-seung-import.appspot.com",
+        "https://neuroglancer-demo.appspot.com/",
+    ]
+
+    # sets variable for old viewer site format comaptibility checks to false by default
+    old_viewer = False
+
+    # ensures requirements for datastack-less usage are met
+    if datastack == None:
+        
+        # makes sure at least one custom layer is passed
+        if custom_layers == None:
+            raise ValueError(
+                "If not using a config-supported datastack, you must pass at least one custom layer."
+            )
+
+        if viewer_resolution == None:
+            raise ValueError(
+                "If not using a config-supported datastack, you must pass the viewer resolution manually using the viewer_resolution argument."
+            )
+
+        # enforces long url format
+        if long_url == False:
+            long_url = True
+            print("URL shortening requires a config-supported datastack with a dedicated state server. URL format has been changed to 'long'.")
+    
+        # warns user about inability to use seg id list with no datastack
+        if seg_ids != None:
+            print("Segment ID input using the seg_ids argument requires a config-supported datastack. For datastack-less use, you must add any desired segment IDs directly to the layer dictionaries of any segmentation layers passed with the custom_layers argument.")
+
+        # warns user about inability to use seg color list with no datastack
+        if seg_colors != None:
+            print("Segment color input using the seg_colors argument requires a config-supported datastack. For datastack-less use, you must add any desired segment colors directly to the layer dictionaries of any segmentation layers passed with the custom_layers argument.")
+
+        # warns user about inability to use seg opacity setting with no datastack
+        if seg_opacity != 1.0:
+            print("Segment opacity value input using the seg_opacity argument requires a config-supported datastack. For datastack-less use, you must add any desired segment opacity values directly to the layer dictionaries of any segmentation layers passed with the custom_layers argument.")
+  
+        # warns user about inability to use stack mesh with no datastack
+        if stack_mesh == True:
+            print("Stack mesh toggle can only be used with a config-supported datastack.")
+
+        # alerts user that default spelunker viewer will be used if one isn't manually chosen
+        if viewer_site == None:
+            viewer_site = "https://spelunker.cave-explorer.org"
+            print("No viewer site chosen, defaulting to https://spelunker.cave-explorer.org")
+
+        # handles old_viewer settings if a pre-spelunker viewer is chosen
+        if viewer_site in old_viewers:    
+        
+            # sets old_viewer to True for use with later conditional checks
+            old_viewer = True
+
+            # checks to make sure segmentation layers aren't using http hosting, which is incompatible with pre-spelunker versions of neuroglancer
+            for layer in custom_layers:
+                if layer["type"] == "segmentation_with_graph":
+                    if layer["source"][:4] == "http":
+                        raise ValueError(
+                            f"Pre-spelunker viewer sites like {viewer_site} don't support http mesh hosting like {layer['source']}. Please use a different hosting method like graphene or switch viewer to https://spelunker.cave-explorer.org" 
+                        )
+        # DEBUG: POSSIBLY ADD AUTOMATIC PREFIXER FOR GRAPHENE IF IT WORKS #
+
+        # sets defaults for zoom and angle if none passed
+        if zoom_2d == None:
+            zoom_2d = 5
+        if zoom_3d == None:
+            zoom_3d = 10000
+        if angle_3d == None:
+            angle_3d = [0,1,0,0] # BANC dorsal view #
+            # angle_3d = [0,0,0,1] # FAFB anterior view #
+
+        # sets starting coords to volume centerpoint if none are chosen
+        if view_coords == None:           
+            for layer in custom_layers:
+                if layer["type"] == "image":
+                    view_coords = get_volume_center_coords(
+                        img_source = layer["source"],
+                        coord_res = viewer_resolution
+                    )
+                    break
+
+        # creates layer list but leaves empty for now
+        layers = []
+  
+    # makes default image and segmentation layers if a datastack is chosen
+    else:
+
+        # converts ID list to strings if ints
+        if seg_ids != None and type(seg_ids[0]) == int:
+            seg_ids = list(map(str, seg_ids))
+
+        # creates dictionary of seg-color pairs if color list was passed
+        if seg_colors != None:
+
+            # ensures recolor only attempted if any seg IDs are selected
+            if seg_ids != None:
+
+                # trims color list and prints warning message if too many colors are passed
+                if len(seg_colors) > len(seg_ids):
+                    seg_colors = seg_colors[0:len(seg_ids)]
+                    print(f"Number of seg_colors ({len(seg_colors)}) is greater than number of seg_ids ({len(seg_ids)}). Only the first {len(seg_ids)} colors will be applied.")
+                
+                # prints warning message if not enough colors are passed
+                elif len(seg_colors) < len(seg_ids):
+                    print(f"Number of seg_colors ({len(seg_colors)}) is less than number of seg_ids ({len(seg_ids)}). Only the first {len(seg_colors)} segments will be recolored.")
+
+                # builds color dictionary for feeding into state dictionary
+                color_dict = {seg_ids[i]: seg_colors[i] for i in range(len(seg_colors))}
+            
+            # prints failure message if no seg ids were passed to recolor
+            else:
+                print("No segment IDs were selected to recolor with seg_colors.")
+
+        # pulls config dictionary for datastack from in-house list
+        try:
+            config = get_config(datastack=datastack)
+        except KeyError:
+            raise KeyError(
+                "The datastack name is invalid. To see a list of currently-supported datastack names, use the get_supported_configs() function."
+            )
+
+        # warns user they can't manually set the viewer resolution with existing config-supported datastacks
+        if viewer_resolution != None:
+            print("Custom viewer resolution setting isn't compatible with default CAVE datastack use. To use custom viewer resolution, set datastack to None and pass all layers manually using custom_layers argument.")
+
+        # sets the viewer resolution to the datastack's default
+        viewer_resolution = config["viewer_res"]
+
+        # warns user that custom viewer site setting not compatible with CAVE datastack
+        if viewer_site != None:
+            print("Custom viewer site setting isn't compatible with default CAVE datastack use. To use custom viewer site, set datastack to None and pass all layers manually using custom_layers argument.")
+
+        # sets viewer site to datastack's default
+        viewer_site = config["viewer_site"]
+
+        # sets view starting position to input if any given, otherwise uses default from config
+        if view_coords == None:
+            view_coords = config["viewer_start_coords"]
+
+        # sets values for zoom and angle to config defaults if none were passed
+        if zoom_2d == None:
+            zoom_2d = config["viewer_2d_zoom"]
+        if zoom_3d == None:
+            zoom_3d = config["viewer_3d_zoom"]
+        if angle_3d == None:
+            angle_3d = config["viewer_3d_angle"]
+
+        # sets old_viewer to true if default viewer is pre-spelunker
+        if viewer_site in old_viewers:
+            old_viewer = True
+
+            # TODO: POSSIBLY ADD AUTOMATIC PREFIXER FOR GRAPHENE IF IT WORKS
+            # checks to make sure custom segmentation layers aren't using http hosting, which is incompatible with pre-spelunker versions of neuroglancer
+            if custom_layers != None:
+                for layer in custom_layers:
+                    if layer["type"] == "segmentation_with_graph":
+                        if layer["source"][:4] == "http":
+                            raise ValueError(
+                                f"Pre-spelunker viewer sites like {viewer_site} don't support http mesh hosting like {layer['source']}. Please use a different hosting method like graphene." 
+                            )
+            
+            # handles JSON state structure and default values for pre-spelunker versions of neuroglancer
+            seg_type = "segmentation_with_graph"
+            nav_dict = {
+                "pose": {
+                    "voxelSize": viewer_resolution,
+                    "voxelCoodrinates": view_coords,
+                },
+                "zoomFactor": zoom_2d,
+            }
+            stack_mesh_alpha = 0.2
+            stack_mesh_color = "#808080"
+        
+        # handles JSON state structure and default values for spelunker and newer
+        else:
+            seg_type = "segmentation"
+            stack_mesh_alpha = 0.35
+            stack_mesh_color = "#f0f2f4"
+
+        # creates EM image and segmentation layer dicts
+        layers = [
+            make_ng_layer_img(
+                source = config["image_source"],
+                bbox_color = image_bbox_color,
+            ),
+            make_ng_layer_seg(
+                source = config["seg_source"],
+                layer_type = seg_type,
+                seg_ids = seg_ids,
+                seg_colors = seg_colors,
+                opacity_3d = seg_opacity,
+                bbox_color = seg_bbox_color
+            ),
+        ]
+
+        # adds whole stack mesh layer if present
+        if stack_mesh == True and config["whole_stack_mesh_source"] != None:
+            
+            # creates stack mesh dict
+            stack_mesh_dict = make_ng_layer_seg(
+                source = config["whole_stack_mesh_source"],
+                layer_name = "Stack Mesh",
+                layer_type = seg_type,
+                seg_ids = [1],
+                seg_colors = [stack_mesh_color],
+                opacity_3d = stack_mesh_alpha,
+                silhouette_3d = 2,
+            )
+
+            # deselects stack mesh layer if requested
+            if stack_mesh_on != True:
+                stack_mesh_dict["visible"] = False
+
+            # sets custom color for stack mesh bbox if requested
+            if stack_mesh_bbox_color != None:
+                stack_mesh_dict["annotationColor"] = stack_mesh_bbox_color
+
+            # adds stack mesh layer dict to layers list
+            layers.append(stack_mesh_dict)
+
+        # sets defaults for zoom and angle if none passed
+        if zoom_2d == None:
+            zoom_2d = config["viewer_2d_zoom"]
+        if zoom_3d == None:
+            zoom_3d = config["viewer_3d_zoom"]
+        if angle_3d == None:
+            angle_3d = config["viewer_3d_angle"]
+
+    # adds custom layers to existing layer list if any exist
+    if custom_layers != None:
+        layers.extend(custom_layers)
+
+    # overrides default segment colors with tracer palette for first seg layer if requested
+    if tracer_colors == True:
+
+        # ensures seg colors overrides tracer colors if a datastack is passed
+        if seg_colors == None or datastack == None:
+
+            # iterates through layer list until it finds the first seg layer
+            for layer in layers:        
+                if "segmentation" in layer["type"]:
+                    
+                    # ensures recoloring process only triggers if any segments are selected
+                    if "segments" in layer:
+
+                        # makes color list based on number of segs
+                        colors = make_color_list(len(layer["segments"]))
+                        
+                        # sets layer seg color dict using list 
+                        layer["segmentColors"] = {str(seg_id): seg_color for seg_id, seg_color in zip(layer["segments"],colors)}
+                        
+                        # trips indicator to avoid error message
+                        segs_recolored = True
+
+                    # prints failure message if tracer colors are requested for a layer with no selected segments
+                    else:
+                        print("No segments were selected in the first segmentation layer, so tracer colors couldn't be applied.")
+
+                    # ends loop to ensure only first seg layer is affected
+                    break
+
+        # warning message about custom colors overriding tracer colros
+        else:
+            print("Custom colors passed with seg_colors override the tracer_colors option.")
+
+    # sets state dictionary formatting for pre-spelunker viewers
+    if old_viewer == True:
+        state = {
+            "layers": layers,
+            "navigation": nav_dict,
+            "showDefaultAnnotations": False, # DEBUG: MIGHT BE FLYWIRE SPECIFIC #
+            "perspectiveOrientation": angle_3d,
+            "perspectiveZoom": zoom_3d,
+            "showSlices": show_slice,
+            "layout": panel_layout,
+        }
+    # sets spelunker state dictionary formatting
+    else:
+
+        # sets meter-format viewer resolution for use with final state dictionary
+        viewer_resolution_meters = {
+            "x": [viewer_resolution[0] * 1e-9, "m"],
+            "y": [viewer_resolution[1] * 1e-9, "m"],
+            "z": [viewer_resolution[2] * 1e-9, "m"],
+        }
+
+        # creates state dictionary
+        state = {
+            "dimensions": viewer_resolution_meters,
+            "position": view_coords,
+            "crossSectionScale": zoom_2d,
+            "projectionOrientation": angle_3d,
+            "projectionScale": zoom_3d,
+            "layers": layers,
+            "showSlices": show_slice,
+            "layout": panel_layout,
+        }
+
+    # overrides to manually set various uncommon state values
+    if gpu_memory_limit != None:
+        state["gpuMemoryLimit"] = gpu_memory_limit
+    if system_memory_limit != None:
+        state["systemMemoryLimit"] = system_memory_limit
+    if concurrent_chunk_requests != None:
+        state["concurrentDownloads"] = concurrent_chunk_requests
+    if bg_color_3d != None:
+        state["projectionBackgroundColor"] = bg_color_3d
+    if adaptive_downsampling == False:
+        state["enableAdaptiveDownsampling"] = False
+    if prefetching == False:
+        state["prefetch"] = False
+    if layer_bboxes_on == False:
+        state["showDefaultAnnotations"] = False    
+    
+    # manually turns off specified layers, overriding all other choices
+    if turn_off_layers != None:
+        for layer_number in turn_off_layers:
+            state["layers"][layer_number - 1]["visible"] = False
+
+    # handles optional state printing or return for troubleshooting
+    if print_state == True:
+        print()
+        print("JSON STATE DICTIONARY:")
+        pprint(state) 
+    
+    if return_state == True:
+        return state
+
+    # handles traditional long url construction
+    if long_url == True:
+        
+        # ensures that any seg IDs passed to seg layers are strings
+        # this avoids JavaScript rounding them on page load
+        # https://github.com/jaybgager/tracertools/wiki/jank#javascript-rounding-in-urls
+        for layer in state["layers"]:
+            if "segments" in layer:
+                layer["segments"] = list(map(str, layer["segments"]))
+
+        # json-encodes state dict
+        encoded_json = quote(json.dumps(state, separators=(",", ":")))
+
+        # constructs final url from viewer base and json-encoded state
+        out_url = viewer_site.rstrip("/") + "/#!" + encoded_json
+
+    # handles shortened url construction using state server
+    # not compatible with custom datastack
+    else:
+        # sets cave client object using state dict
+        client = CAVEclient(datastack)
+
+        # uploads state to state server, gets state ID
+        state_id = client.state.upload_state_json(state)
+
+        # generates shortened url from state
+        out_url = client.state.build_neuroglancer_url(state_id, viewer_site)
+
+    return out_url
+
+
+def make_ng_link_old(
     datastack,
     seg_ids=[],
     anno_layers=[],
@@ -5098,6 +5189,8 @@ def make_ng_link(
         output_link (str):
             the final neuroglancer link
     """
+
+    print("The function make_ng_link_old is deprecated and will be removed from the tracertools package in the near future, please switch to using the updated format of make_ng_link.")
 
     # converts ID list to strings if ints
     if len(seg_ids) > 0 and type(seg_ids[0]) == int:
@@ -5284,6 +5377,401 @@ def make_ng_link(
         out_url = client.state.build_neuroglancer_url(state_id, viewer_site)
 
     return out_url
+
+
+def make_ng_layer_anno(
+    datastack,
+    annotations,
+    layer_type,
+    layer_name,
+    layer_color = None,
+    descriptions = None,
+    linked_segs = None,
+    linked_seg_layer_name = None,
+    custom_resolution = None,
+):
+    """
+    Converts a list of annotations into a neuroglancer-format dictionary for an annotation layer.
+
+    Args:
+        datastack (str):
+            the name of the tracertools config-supported datastack the annotations are for 
+            e.g. "brain_and_nerve_cord"
+            can be set to None to use non-tracertools config-supported datastacks, 
+            but if so a voxel resolution must be manually passed using the custom_resolution argument
+        annotations (list):
+            a list of all the annotations formatted correctly for the type
+            structure varies depending on annotation type
+            points = [[x,y,z], ...]
+            lines and bboxes = [[[x1,y1,z1],[x2,y2,z2]], ...]
+            spheres/ellipsoids = [[[centerpoint_x,centerpoint_y,centerpoint_z],[x_increase,y_increase,z_increase]], ...]
+            polylines = [[[x1,y1,z1], ..., [xn,yn,zn]], ...]
+            mixed = [[[x,y,z], "point"], [[[x1,y1,z1], [x2,y2,z2]], "line"], ...]
+        layer_type (str):
+            the type of annotations in the layer
+            supported types are "point", "line", "bbox", "sphere"/"ellipsoid", "polyline", and "mixed"
+        layer_name (str):
+            the name you want the layer to have in neuroglancer
+        layer_color (str, optional, default=None):
+            if a hexadecimal value is passed as a string (e.g. "#00FF00"), this will be the color of the annotations
+        descriptions (list of str, optional, default = None):
+            list of annotation descriptions, length must match list of annotations
+        linked_segs (list, optional, default = None):
+            list of segment IDs to link annotations to, must be same length as list of annotations
+            structure varies based on what type of annotation is used
+        linked_seg_layer_name (str, optional, default=None):
+            the name of the segmentation layer if one is to be linked to the annotations
+        custom_resolution (list of 3 int, optional, default = None):
+            if datastack is set to None, you must pass a voxel resolution with this argument
+            format is a list of 3 integers for the x, y, and z dimensions of a voxel in nanometers
+            e.g. [4,4,45] for the brain_and_nerve_cord datastack
+
+    Returns:
+        anno_layer_dict (dict):
+            dictionary for an annotation layer of the appropriate type
+            structured to work with neuroglancer JSON state format
+    """
+
+    # ensures at least one annotation is passed
+    if annotations == [] or annotations == None:
+        raise ValueError("At least one annotation must be passed in order to create a valid annotation layer.")
+
+    # ensures empty list input is treated as a None value
+    if descriptions == []:
+        descriptions = None
+    if linked_segs == []:
+        linked_segs = None
+    if custom_resolution == []:
+        custom_resolution = None
+
+    # ensures voxel resolution is manually passed if no datastack is chosen
+    if datastack == None and custom_resolution == None:
+        raise ValueError("If datastack is set to None, you must manually pass a voxel resolution with the custom_resolution argument.")
+
+    # ensures target segmentation layer is specified if linked segmentation is chosen
+    if linked_segs != None and linked_seg_layer_name == None:
+        raise Exception(
+            "If linked segmentation is passed, you must also pass the name of the segmentation layer to be linked using the linked_seg_layer_name argument."
+        )
+
+    # makes an empty list to fill with annotation dictionaries
+    anno_dict_list = []
+
+    # creates numbering variable for annotation id assignment
+    id_num = 0
+
+    # populates anno_dict_list with annotation dicts
+    for entry_index, entry in enumerate(annotations):
+        
+        # handles mixed annotation layers
+        if layer_type == "mixed":
+            anno = entry[0]
+            anno_type = entry[1]
+        
+        # handles monotype layers
+        else:
+            anno = entry
+            anno_type = layer_type
+
+        # adds one to id_num to create layer-unique id for this annotation
+        id_num += 1
+
+        # appends correctly-formatted dict for each annotation
+        if anno_type == "point":
+            anno_dict_list.append(
+                {
+                    "point": anno,
+                    "type": "point",
+                    "id": str(id_num),
+                }
+            )
+        elif anno_type == "line":
+            anno_dict_list.append(
+                {
+                    "pointA": anno[0],
+                    "pointB": anno[1],
+                    "type": "line",
+                    "id": str(id_num),
+                }
+            )
+        elif anno_type == "bbox":
+            anno_dict_list.append(
+                {
+                    "pointA": anno[0],
+                    "pointB": anno[1],
+                    "type": "axis_aligned_bounding_box",
+                    "id": str(id_num),
+                }
+            )
+        elif anno_type == "sphere" or anno_type == "ellipsoid":
+            anno_dict_list.append(
+                {
+                    "center": anno[0],
+                    "radii": anno[1],
+                    "type": "ellipsoid",
+                    "id": str(id_num),
+                }
+            )
+        elif anno_type == "polyline":
+            anno_dict_list.append(
+                {
+                    "points": anno,
+                    "type": "polyline",
+                    "id": str(id_num),
+                }
+            )
+        # handles bad type annotation types
+        else:
+            if layer_type != "mixed":
+                raise ValueError(
+                    f"The value '{layer_type}' is invalid for the 'layer_type' argument. It must be one of the following: 'point', 'line', 'bbox', 'sphere' or 'ellipsoid' (these two return the same result), 'polyline', or 'mixed'."
+                )
+            else:
+                raise ValueError(
+                    f"The value '{anno_type}' is invalid for the annotation type of annotation at index {entry_index}. It must be one of the following: 'point', 'line', 'bbox', 'sphere' or 'ellipsoid' (these two return the same result), or 'polyline'."
+                )
+
+    # handles descriptions and linked segmentation
+    for i, anno_dict in enumerate(anno_dict_list):
+
+        # adds annotation descriptions if passed
+        if descriptions != None:
+            anno_dict["description"] = descriptions[i]
+
+        # adds linked segmentation ids if passed
+        if linked_segs != None:
+            if type(linked_segs[0]) == list:
+                anno_dict["segments"] = [list(map(str, linked_segs[i]))]
+            else:
+                anno_dict["segments"] = [str(linked_segs[i])]
+
+    # gets config for chosen datastack if one is passed
+    if datastack != None:
+        config = get_config(datastack=datastack)
+
+    # sets voxel scale dimensions using config for tracertools datastacks
+    if datastack != None:
+        dims = {
+            "x": [config["viewer_res"][0] * 1e-9, "m"],
+            "y": [config["viewer_res"][1] * 1e-9, "m"],
+            "z": [config["viewer_res"][2] * 1e-9, "m"],
+        }
+    # handles custom resolution values for non-tracertools datastacks
+    else:
+        dims = {
+            "x": [custom_resolution[0] * 1e-9, "m"],
+            "y": [custom_resolution[1] * 1e-9, "m"],
+            "z": [custom_resolution[2] * 1e-9, "m"],
+        }
+
+    # make output layer dict
+    anno_layer_dict = {
+        "annotations": anno_dict_list,
+        "name": layer_name,
+        "source": {
+            "transform": {"outputDimensions": dims},
+            "url": "local://annotations",
+        },
+        "tab": "annotations",
+        "type": "annotation",
+    }
+
+    # sets custom annotation color if passed
+    if layer_color is not None:
+        anno_layer_dict["annotationColor"] = layer_color
+
+    # turns on linked segmentation if requested
+    if linked_segs != None:
+        anno_layer_dict["linkedSegmentationLayer"] = {"segments": linked_seg_layer_name}
+        anno_layer_dict["filterBySegmentation"] = ["segments"]
+
+    return anno_layer_dict
+
+
+def make_ng_layer_img(
+    source,
+    layer_name = "Image",
+    starting_tab = "source",
+    layer_type = "image",
+    bbox_color = None,
+
+):
+    """
+    Generate a JSON-format dictionary for a neuroglancer image layer.
+
+    Args:
+        source (str):
+            the hosting source address for the segmentation/mesh
+        layer_name (str, optional, default = "Image"):
+            the name of the layer
+        starting_tab (str, optional, default = "source"):
+            which tab of the right-hand sidebar begins selected
+            other options are "rendering" and "annotations" 
+        layer_type (str, optional, default = "image"):
+            the layer type keyword, "image" by default
+            I'm not aware of any other keywords in use for image layers as of 2026 so you shouldn't have to change this,
+            but its existence at all implies they might be out there
+        bbox_color (str, optional, default = None):
+            the color of the bounding box around the entire image layer
+            passed as a string hexadecimal value, e.g. "#00FF00" for green
+            default None uses viewer default, usually yellow
+
+    Returns:
+        layer_dict (dict):
+            a JSON-formatted dictionary you can feed into a neuroglancer state 
+    """
+
+    # creates basic layer dictionary
+    layer_dict = {
+        "source": source,
+        "name": layer_name,
+        "type": layer_type,
+        "tab": starting_tab,
+    }
+
+    # sets whole-layer bounding box color if requested
+    if bbox_color != None:
+        layer_dict["annotationColor"] = bbox_color
+
+    return layer_dict
+
+
+def make_ng_layer_seg(
+    source,
+    layer_name = "Segmentation",
+    seg_ids = None,
+    seg_colors = None,
+    tracer_colors = False,
+    opacity_3d = 1.0,
+    opacity_2d = 0.4,
+    saturation = 1.0,
+    silhouette_3d = 0.0,
+    starting_tab = "segments",
+    color_seed = None,
+    bbox_color = None,
+    layer_type = "segmentation",
+):
+    """
+    Generates a JSON-format neuroglancer segmentation/mesh layer dictionary.
+
+    Args:
+        source (str):
+            the hosting source address for the segmentation/mesh
+        layer_name (str, optional, default = "Segmentation"):
+            the name of the layer
+        seg_ids (list of str, optional, default = None):
+            any segment IDs to begin selected
+            accepts integers but will convert to strings to avoid JavaScript rounding issues
+        seg_colors (list of str, optional, default = None):
+            a list of hexadecimal-format color values as strings
+            e.g. "#00ff00" would be green
+            must be the same length as seg_ids list
+            overrides tracer_colors and color_seed
+        tracer_colors (bool, optional, default = False):
+            if set to True, will use the default tracer-curated color palette
+            generated by the make_color_list function
+            overrides color_seed, overriden by tracer_colors
+        opacity_3d (float between 0.0 and 1.0, optional, default = 1.0):
+            the opacity of the 3d segments
+        opacity_2d (float between 0.0 and 1.0, optional, default = 0.4):
+            the opacity of the selected segments in 2d
+        saturation (float between 0.0 and 1.0, optional, default = 1.0):
+            if set below 1.0 will desaturate the segment colors in both 2d and 3d
+        silhouette_3d (float between 0.0 and 10.0, optional, default = 0.0):
+            odd quality, values closer to 10.0 will cause glass-like effect in 3d
+        starting_tab (str, optional, default = "segments"):
+            which tab of the right-hand sidebar begins selected
+            other options are "source", "rendering", "graph", and "annotations"
+        color_seed (int, optional, default = None):
+            if passed, will generate pseudorandom segment colors using a replicable seed number
+            overriden by tracer_colors and seg_colors
+        bbox_color (str, optional, default = None):
+            the color of the bounding box around the entire segmentation layer
+            passed as a string hexadecimal value, e.g. "#00FF00" for green
+            default None uses viewer default, usually yellow
+        layer_type (str, optional, default = "segmentation"):
+            the type name for the segmentation layer based on the viewer used
+            spelunker and newer use the term "segmentation", but some older viewers like
+            "https://ngl.flywire.ai/", "https://neuromancer-seung-import.appspot.com", 
+            and "https://neuroglancer-demo.appspot.com/" use the term "segmentation_with_graph" instead
+
+    Returns:
+        layer_dict (dictionary):
+            a JSON-format layer dictionary that can be fed into a neuroglancer state
+    """
+
+    # sets basic layer dictionary
+    layer_dict = {
+        "type": layer_type,
+        "name": layer_name,
+        "source": source,
+        "tab": starting_tab,
+        "selectedAlpha": opacity_2d,
+        "saturation": saturation,
+        "objectAlpha": opacity_3d,
+        "meshSilhouetteRendering": silhouette_3d,
+    }
+
+    # ensures empty lists are treated as None values
+    if seg_ids == []:
+        seg_ids = None
+    if seg_colors == []:
+        seg_colors = None
+
+    # if seg ids were passed, converts to strings and 
+    if seg_ids != None:
+        layer_dict["segments"] = list(map(str, seg_ids))
+
+    if seg_colors != None:
+        # sets dictionary parameter for seg color using list
+        layer_dict["segmentColors"] = {
+            str(seg_id): seg_color for seg_id, seg_color in zip(seg_ids, seg_colors)
+        }
+
+    # handles behavior if tracer colors are requested
+    if tracer_colors == True:
+    
+        # uses tracer color list if no custom colors passed with seg_colors
+        if seg_colors == None:
+
+            # prevents calling tracer_colors if no seg IDs were passed
+            if seg_ids == None:
+                raise ValueError("tracer_colors argument can only be used if a list of segment IDs is passed with the seg_ids argument.")
+
+            # generates color list based on number of ids
+            color_list = make_color_list(len(seg_ids))
+        
+            # sets dictionary parameter for seg color using list
+            layer_dict["segmentColors"] = {
+                str(seg_id): seg_color for seg_id, seg_color in zip(seg_ids, color_list)
+            }
+
+            # prevents calling tracer_colors if no seg IDs were passed
+            if seg_ids == None:
+                raise ValueError("tracer_colors argument can only be used if a list of segment IDs is passed with the seg_ids argument.")
+
+        # warns user that tracer colors were overriden by seg_colors input
+        else:
+            print("Custom segment colors passed with seg_colors argument will override tracer colors.")
+
+    # handles color seed behavior
+    if color_seed != None:
+        if seg_colors == None:
+            if tracer_colors == False:
+                layer_dict["colorSeed"] = color_seed
+            
+            # warns of tracer colors override
+            else:
+                print("The tracer_colors argument is set to True, which overrides the passed color seed.")
+        # warns of custom color override
+        else:
+            print("Custom segment colors passed with seg_colors argument will override the passed color seed.")
+
+    # sets whole-layer bounding box color if requested
+    if bbox_color != None:
+        layer_dict["annotationColor"] = bbox_color
+
+    return layer_dict
 
 
 def make_objs_from_state_file(datastack, json_path, output_path):
@@ -5688,7 +6176,7 @@ def triage_segs(
         intersects.append(intersections)
 
         # makes skeleton layer dict
-        skeleton_layer = make_anno_layer(
+        skeleton_layer = make_ng_layer_anno(
             datastack=datastack,
             annotations=skeleton,
             layer_type="line",
@@ -5703,7 +6191,7 @@ def triage_segs(
         if intersections is not None:
 
             # creates anno layer dict for intersections
-            intersect_layer = make_anno_layer(
+            intersect_layer = make_ng_layer_anno(
                 datastack=datastack,
                 annotations=intersections,
                 layer_type="point",
@@ -5713,20 +6201,25 @@ def triage_segs(
             # adds intersection point anno layer to layer list
             anno_layers.append(intersect_layer)
 
+        mesh_layer = make_ng_layer_seg(
+            source = swamps,
+            layer_name = "Swamps",
+            seg_ids = swamp_ids,
+            seg_colors = ["#E01B24" for i in range(len(swamp_ids))],
+            opacity_3d = 0.66,
+        )
+
+        # combines anno and mesh layers
+        layer_list = [anno_layer for anno_layer in anno_layers]
+        layer_list.append(mesh_layer)
+
         # creates neuroglancer link
         entry_link = make_ng_link(
             datastack=datastack,
             seg_ids=[seg_ids[counter - 1]],
-            anno_layers=anno_layers,
-            region_meshes=True,
-            region_meshes_on=False,
-            custom_mesh_source=swamps,
-            custom_mesh_name="Swamps",
-            custom_mesh_seg_ids=swamp_ids,
-            custom_mesh_colors=["#E01B24" for i in range(len(swamp_ids))],
-            custom_mesh_opacity=0.66,
-            view_coords=None,
-            long_url=False,
+            custom_layers=layer_list,
+            stack_mesh=True,
+            stack_mesh_on=False,
         )
 
         # adds neuroglancer link to list
@@ -5734,7 +6227,6 @@ def triage_segs(
         
         # increments counter by one for next iteration of loop
         counter += 1
-
 
     # builds output list from T/F values, intersection points, and link list
     results = [[i != None for i in intersects], intersects, links]
