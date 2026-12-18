@@ -2707,7 +2707,7 @@ def get_seg_skeletons(
     client = CAVEclient(datastack)
 
     # pulls tracer-format datastack config 
-    config = get_config(datastack=datastack)
+    config = get_config(datastack = datastack)
 
     # gets datastack esolution from config 
     stack_res = config["viewer_res"]
@@ -6255,8 +6255,6 @@ def visualize_skeletons(datastack, seg_ids):
     """
     Generates a microviewer window using the submitted segment IDs.
 
-    Currently only works with "brain_and_nerve_cord" datastack.
-
     Args:
         datastack (str):
             the name of the datastack the segment IDs come from
@@ -6265,50 +6263,10 @@ def visualize_skeletons(datastack, seg_ids):
             a list of segment IDs to visualize
     """
 
-    # sets client
-    client = CAVEclient(datastack)
-
-    # creates 32-bit float array for volume resolution
-    matrix = np.array(
-        [
-            [16, 0, 0, 0],
-            [0, 16, 0, 0],
-            [0, 0, 45, 0],
-        ],
-        dtype=np.float32,
+    catacombs = get_seg_skeletons(
+        datastack = datastack,
+        seg_ids = seg_ids,
     )
 
-    # sends request to generate skeletons to skeletonization service
-    # gets back time estimate for skeletonization process
-    seconds = client.skeleton.generate_bulk_skeletons_async(
-        seg_ids, skeleton_version=-1
-    )
+    microviewer.objects(catacombs)
 
-    # if seconds returns a dictionary, a bad ID was passed, exits
-    if isinstance(seconds, dict):
-        print("Bad segment id.")
-        sys.exit(0)
-
-    # prints time estimate
-    print(f"ETA {seconds} seconds.")
-
-    # waits the suggested number of seconds before continuing to give skeletons time to generate
-    time.sleep(seconds)
-
-    # pulls list of generated skeletons from service
-    cskel_list = [client.skeleton.get_skeleton(i) for i in seg_ids]
-
-    # converts cave skeletons to osteoid skeletons
-    pskel_list = [
-        Skeleton(
-            vertices=c["vertices"],
-            edges=c["edges"],
-            radii=c["radius"],
-            transform=matrix,
-            space="physical",
-        )
-        for c in cskel_list
-    ]
-
-    # initiates microviewer and feeds in skeletons
-    microviewer.objects(pskel_list)
