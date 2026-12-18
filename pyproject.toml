@@ -22,6 +22,7 @@ dependencies = [
   "pandas",
   "plotly",
   "trimesh",
+  "webknossos",
 ]
 readme = "README.md"
 requires-python = ">=3.9"
