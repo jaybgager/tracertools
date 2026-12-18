@@ -22,6 +22,7 @@ dependencies = [
   "pandas",
   "plotly",
   "trimesh",
+  "vtk", # not called directly by tracertools, but required for microviewer which powers the visualize_skeletons function 
   "webknossos",
 ]
 readme = "README.md"
