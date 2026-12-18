@@ -5432,6 +5432,10 @@ def make_ng_layer_anno(
             structured to work with neuroglancer JSON state format
     """
 
+    # if annotations are passed as numpy array of floats, converts to list of integers
+    if isinstance(annotations, np.ndarray):
+        annotations = annotations.astype(int).tolist()
+    
     # ensures at least one annotation is passed
     if annotations == [] or annotations == None:
         raise ValueError("At least one annotation must be passed in order to create a valid annotation layer.")
@@ -6111,13 +6115,13 @@ def make_volume_packaging(
 def triage_segs(
     datastack, 
     seg_ids,
-    custom_volume_address=None,
-    custom_volume_seg_ids=None,
+    custom_swamp_address = None,
+    custom_swamp_ids = None,
 ):
     """
-    Skeletonizes list of segs, checks if any pass through known rough spots for a given datastack. 
+    Skeletonizes list of segs, checks if any pass through known rough spots (swamps) for a given datastack. 
     
-    CURRENTLY NONFUNCTIONAL: Rough spot maps are currently a work in progress.
+    Currently only works with "brain_and_nerve_cord" datastack and custom swamps.
 
     Args:
         datastack (str):
@@ -6125,6 +6129,10 @@ def triage_segs(
             e.g. "brain_and_nerve_cord"
         seg_ids (list of ints):
             the ids of the segments to check
+        custom_swamp_address (str, optional, default = None):
+            the hosting address of a volume containing segmentation for a custom swamp map
+        custom_swamp_ids (list of int, optional, default = None):
+            if using a custom swamp map, you must pass a list of the segment IDs for all swamps to be checked
 
     Returns:
         results (3-item list)
@@ -6133,8 +6141,23 @@ def triage_segs(
             third item is list of neuroglancer links
     """
 
-    # gets config dict for chosen datastack
-    config = get_config(datastack=datastack)
+    # ensures empty lists of swamp IDs are treated as None type
+    if custom_swamp_ids == []:
+        custom_swamp_ids = None
+
+    # sets swamp address and id list based on user choices
+    if custom_swamp_address == None:
+        config = get_config(datastack=datastack)
+        swamps = config["swamp_mesh_source"]
+        swamp_ids = config["swamp_seg_ids"]
+    else:
+        if custom_swamp_ids != None:
+            swamps = custom_swamp_address
+            swamp_ids = custom_swamp_ids
+
+        # ensures custom swamps are passed with at least one seg ID
+        else:
+            raise ValueError("If using a custom swamp address, you must pass at least 1 swamp segment ID using the custom_swamp_ids argument.")
 
     # skeletonizes segments using id list and datastack name
     skeletons = get_seg_skeletons(datastack=datastack,seg_ids=seg_ids)
@@ -6142,13 +6165,7 @@ def triage_segs(
     # creates list of (n,2,3)-shape arrays of endpoint pairs for each edge in each skeleton
     catacombs = [get_bones(datastack=datastack, skeleton=skeleton) for skeleton in skeletons]
 
-    # gets hosting url of rough spot mesh from config dict
-    if custom_volume_address == None:
-        swamps = config["swamp_mesh_source"]
-        swamp_ids = config["swamp_seg_ids"]
-    else:
-        swamps = custom_volume_address
-        swamp_ids = custom_volume_seg_ids
+    
 
     # gets list of triangle point trio arrays from rough spot meshes
     triangles=[]
