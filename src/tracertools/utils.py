@@ -4640,7 +4640,7 @@ def make_ng_link(
             if set to True, will recolor the segments in the first segmentation layer using the tracer-curated 
             color palette from the make_color_list function
             default value of False uses custom list if passed with seg_colors or default stack colors if not
-            overriden by seg_colors if any are passed
+            overridden by seg_colors if any are passed
         stack_mesh (bool, optional, default = False):
             whether or not to include a layer with the whole stack mesh, if one exists
             not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
@@ -4664,11 +4664,11 @@ def make_ng_link(
             not compatible with custom datastacks, which should pass this info manually using the custom_layers arg
         custom_layers (list, optional, default = None):
             allows you to pass in a list of dictionaries for any custom layers you want to add
-            these can be created manually or with the create_ng_img_layer, create_ng_seg_layer, and create_ng_anno_layer fuctions
+            these can be created manually or with the create_ng_layer_img, create_ng_layer_seg, and create_ng_layer_anno functions
             if using custom datastack (i.e. datastack = None), you must pass at least one layer with this argument
         turn_off_layers (list of ints, optional, default = None):
             any numbers passed in this list will turn the corresponding layers off by default
-            e.g. [1, 3, 4] would turnt he visibility of the 1st, 3rd, and 4th layers off
+            e.g. [1, 3, 4] would turn the visibility of the 1st, 3rd, and 4th layers off
             overrides all other on/off toggles
         view_coords (list of ints, optional, default = None):
             allows you to set the starting position of the viewer using volume-resolution xyz coordinates
@@ -4833,6 +4833,11 @@ def make_ng_link(
         if angle_3d == None:
             angle_3d = [0,1,0,0] # BANC dorsal view #
             # angle_3d = [0,0,0,1] # FAFB anterior view #
+        
+        # avoids what I think is probably some type of a gimbal lock problem with neuroglancer
+        if angle_3d == [0, 0, 0, 0]:
+            print("Using [0, 0, 0, 0] for 'angle_3d' results in locking the rotation controls for reasons that are unclear. To avoid this, 'angle_3d' has instead been set to [0, 0, 0.000001, 0] instead.")
+            angle_3d = [0.0, 0.0, 0.000001, 0.0]
 
         # sets starting coords to volume centerpoint if none are chosen
         if view_coords == None:           
