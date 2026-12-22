@@ -4833,11 +4833,24 @@ def make_ng_link(
         if angle_3d == None:
             angle_3d = [0,1,0,0] # BANC dorsal view #
             # angle_3d = [0,0,0,1] # FAFB anterior view #
-        
-        # avoids what I think is probably some type of a gimbal lock problem with neuroglancer
-        if angle_3d == [0, 0, 0, 0]:
-            print("Using [0, 0, 0, 0] for 'angle_3d' results in locking the rotation controls for reasons that are unclear. To avoid this, 'angle_3d' has instead been set to [0, 0, 0.000001, 0] instead.")
-            angle_3d = [0.0, 0.0, 0.000001, 0.0]
+
+        # gets the euclidean length of the 3d angle quaternion
+        q_euclidean_length = (angle_3d[0]**2 + angle_3d[1]**2 + angle_3d[2]**2 + angle_3d[3]**2) ** (1/2)
+
+        # if the euclidean length isn't 1, normalizes the quaternion components and notifies the user
+        if q_euclidean_length != 1.0:
+
+            # handles zero-quaternion submission
+            if q_euclidean_length == 0.0:
+                q_normalized = [0.0, 0.0, 0.0, 1.0]
+            
+            # handles non-normalized quaternion submission
+            else:
+                q_normalized = [q_component / q_euclidean_length for q_component in angle_3d]
+            
+            # adjusts the angle_3d value and prints a notification message
+            print(f"The values {angle_3d} for 'angle_3d' would result in an invalid quaternion. Their values have been adjusted to {q_normalized}, which preserves their overall rotation. For a more detailed explanation of the reason for this, read the wiki entry for this function here: https://github.com/jaybgager/tracertools/wiki/make_ng_link")
+            angle_3d = q_normalized
 
         # sets starting coords to volume centerpoint if none are chosen
         if view_coords == None:           
