@@ -4617,7 +4617,7 @@ def make_ng_link(
     Args:
         datastack (str):
             the name of the tracertools config-supported datastack to use as the base of the link
-            for a list of datastacks with current config support, use the get_supported_configs() function
+            for a list of datastacks with current config support, use the get_supported_configs function
             to use custom datastack and pass all info manually, set this to None (useful for unsupported stacks)
             if using custom datastack, at least one layer must be passed with the custom_layers argument
         seg_ids (list of int or str, optional, default = None):
@@ -4717,7 +4717,7 @@ def make_ng_link(
             lowering it may help slow 2D loading, but reduce the range you can move before needing to load new chunks
         adaptive_downsampling (bool, optional, default = True):
             not entirely sure what this does, but you can try setting it to False if you're having loading issues
-        prefetching = (bool, optional, default = True):
+        prefetching (bool, optional, default = True):
             not entirely sure what this does, but you can try setting it to False if you're having loading issues
         long_url (bool, optional, default=False):
             optional toggle to get the default long-form NG url as output instead of using a shortened link
@@ -4959,29 +4959,36 @@ def make_ng_link(
         ]
 
         # adds whole stack mesh layer if present
-        if stack_mesh == True and config["whole_stack_mesh_source"] != None:
+        if stack_mesh == True:
+        
+            # handles requests for datastacks that have a stack mesh
+            if config["whole_stack_mesh_source"] != None:
             
-            # creates stack mesh dict
-            stack_mesh_dict = make_ng_layer_seg(
-                source = config["whole_stack_mesh_source"],
-                layer_name = "Stack Mesh",
-                layer_type = seg_type,
-                seg_ids = [1],
-                seg_colors = [stack_mesh_color],
-                opacity_3d = stack_mesh_alpha,
-                silhouette_3d = 2,
-            )
+                # creates stack mesh dict
+                stack_mesh_dict = make_ng_layer_seg(
+                    source = config["whole_stack_mesh_source"],
+                    layer_name = "Stack Mesh",
+                    layer_type = seg_type,
+                    seg_ids = [1],
+                    seg_colors = [stack_mesh_color],
+                    opacity_3d = stack_mesh_alpha,
+                    silhouette_3d = 2,
+                )
 
-            # deselects stack mesh layer if requested
-            if stack_mesh_on != True:
-                stack_mesh_dict["visible"] = False
+                # deselects stack mesh layer if requested
+                if stack_mesh_on != True:
+                    stack_mesh_dict["visible"] = False
 
-            # sets custom color for stack mesh bbox if requested
-            if stack_mesh_bbox_color != None:
-                stack_mesh_dict["annotationColor"] = stack_mesh_bbox_color
+                # sets custom color for stack mesh bbox if requested
+                if stack_mesh_bbox_color != None:
+                    stack_mesh_dict["annotationColor"] = stack_mesh_bbox_color
 
-            # adds stack mesh layer dict to layers list
-            layers.append(stack_mesh_dict)
+                # adds stack mesh layer dict to layers list
+                layers.append(stack_mesh_dict)
+            
+            # handles requests for stacks with no stack mesh
+            else:
+                print(f"Selected datastack '{datastack}' doesn't have an official whole-stack mesh.")
 
         # sets defaults for zoom and angle if none passed
         if zoom_2d == None:
