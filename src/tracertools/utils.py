@@ -4718,7 +4718,9 @@ def make_ng_link(
             at the cost of increasing the burden on your internet connection and processors
             default value of None uses viewer default, usually 100
         adaptive_downsampling (bool, optional, default = True):
-            not entirely sure what this does, but you can try setting it to False if you're having loading issues
+            unclear exactly how this works
+            seems like it reduces 2D image and/or 3D mesh quality for chunks in areas not currently in the viewer
+            theoretically turning this off may cause lag, but in practice it doesn't appear to affect much
         prefetching (bool, optional, default = True):
             not entirely sure what this does, but you can try setting it to False if you're having loading issues
         long_url (bool, optional, default=False):
