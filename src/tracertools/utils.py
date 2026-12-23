@@ -4722,7 +4722,9 @@ def make_ng_link(
             seems like it reduces 2D image and/or 3D mesh quality for chunks in areas not currently in the viewer
             theoretically turning this off may cause lag, but in practice it doesn't appear to affect much
         prefetching (bool, optional, default = True):
-            not entirely sure what this does, but you can try setting it to False if you're having loading issues
+            prefetching allows neuroglancer to preload chunks near the camera focal point in anticipation of movement
+            the cost is higher burden on RAM and internet connection
+            turning this off may help with movement lag when panning in 2D at the cost of more frequent loading during movement
         long_url (bool, optional, default=False):
             optional toggle to get the default long-form NG url as output instead of using a shortened link
             automaticaly set to True for custom datastacks, whch have no link shortening service
