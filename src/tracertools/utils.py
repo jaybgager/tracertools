@@ -4599,6 +4599,7 @@ def make_ng_link(
     angle_3d = None,
     panel_layout = "xy-3d",
     show_slice = False,
+    show_axes = True,
     viewer_site = None,
     viewer_resolution = None,
     bg_color_3d = None,
@@ -4691,6 +4692,11 @@ def make_ng_link(
             "xy", "yz", "xz", "3d", "xy-3d", "yz-3d", "xz-3d", and "4panel-alt"
         show_slice (bool, optional, default = False)
             whether or not to show the 2d panel slice in the 3d panel
+        show_axes (bool, optional, default = True):
+            whether or not to show the xyz axis lines
+            red is positive x direction
+            green is positive y direction
+            blue is positive z direction
         viewer_site (str, optional, default = None):
             used to override datastack's default viewer site with custom viewer site hosting url
             if default value is passed with custom datastack, https://spelunker.cave-explorer.org will be used
@@ -4725,9 +4731,9 @@ def make_ng_link(
             prefetching allows neuroglancer to preload chunks near the camera focal point in anticipation of movement
             the cost is higher burden on RAM and internet connection
             turning this off may help with movement lag when panning in 2D at the cost of more frequent loading during movement
-        long_url (bool, optional, default=False):
+        long_url (bool, optional, default = False):
             optional toggle to get the default long-form NG url as output instead of using a shortened link
-            automaticaly set to True for custom datastacks, whch have no link shortening service
+            automatically set to True for custom datastacks, which have no link shortening service
             long urls may be too long to paste into common message client with character limits, 
             particularly if they have many annotations
         print_state (bool, optional, default = False):
@@ -5062,13 +5068,14 @@ def make_ng_link(
     # sets state dictionary formatting for pre-spelunker viewers
     if old_viewer == True:
         state = {
-            "layers": layers,
+            # "layers": layers,
             "navigation": nav_dict,
             "showDefaultAnnotations": False, # DEBUG: MIGHT BE FLYWIRE SPECIFIC #
             "perspectiveOrientation": angle_3d,
             "perspectiveZoom": zoom_3d,
-            "showSlices": show_slice,
-            "layout": panel_layout,
+            # "showSlices": show_slice,
+            # "showAxisLines": show_axes,
+            # "layout": panel_layout,
         }
     # sets spelunker state dictionary formatting
     else:
@@ -5087,10 +5094,17 @@ def make_ng_link(
             "crossSectionScale": zoom_2d,
             "projectionOrientation": angle_3d,
             "projectionScale": zoom_3d,
-            "layers": layers,
-            "showSlices": show_slice,
-            "layout": panel_layout,
+            # "layers": layers,
+            # "showSlices": show_slice,
+            # "showAxisLines": show_axes,
+            # "layout": panel_layout,
         }
+
+    # sets state dict values with keywords that are the same in old and new viewers
+    state["layers"] = layers
+    state["showSlices"] = show_slice
+    state["showAxisLines"] = show_axes
+    state["layout"] = panel_layout
 
     # overrides to manually set various uncommon state values
     if gpu_memory_limit != None:
