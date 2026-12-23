@@ -4713,8 +4713,10 @@ def make_ng_link(
             higher limits (e.g. 4000000000) may mitigate jumpiness or lag, 
             but going too high may slow down other processes on your computer
         concurrent_chunk_requests (int, optional, default = None):
-            unclear, but this seems to control the number of chunks that can be loaded into memory at once
-            lowering it may help slow 2D loading, but reduce the range you can move before needing to load new chunks
+            the number of chunks that can be requested for downloading from a host source at once
+            increasing it may help alleviate 2D loading delays 
+            at the cost of increasing the burden on your internet connection and processors
+            default value of None uses viewer default, usually 100
         adaptive_downsampling (bool, optional, default = True):
             not entirely sure what this does, but you can try setting it to False if you're having loading issues
         prefetching (bool, optional, default = True):
