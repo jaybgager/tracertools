@@ -4579,6 +4579,405 @@ def make_mesh_from_points(
     return link
 
 
+def make_ng_layer_anno(
+    datastack,
+    annotations,
+    layer_type,
+    layer_name,
+    layer_color = None,
+    descriptions = None,
+    linked_segs = None,
+    linked_seg_layer_name = None,
+    custom_resolution = None,
+):
+    """
+    Converts a list of annotations into a neuroglancer-format dictionary for an annotation layer.
+
+    Args:
+        datastack (str):
+            the name of the tracertools config-supported datastack the annotations are for 
+            e.g. "brain_and_nerve_cord"
+            can be set to None to use non-tracertools config-supported datastacks, 
+            but if so a voxel resolution must be manually passed using the custom_resolution argument
+        annotations (list):
+            a list of all the annotations formatted correctly for the type
+            structure varies depending on annotation type
+            points = [[x,y,z], ...]
+            lines and bboxes = [[[x1,y1,z1],[x2,y2,z2]], ...]
+            spheres/ellipsoids = [[[centerpoint_x,centerpoint_y,centerpoint_z],[x_increase,y_increase,z_increase]], ...]
+            polylines = [[[x1,y1,z1], ..., [xn,yn,zn]], ...]
+            mixed = [[[x,y,z], "point"], [[[x1,y1,z1], [x2,y2,z2]], "line"], ...]
+        layer_type (str):
+            the type of annotations in the layer
+            supported types are "point", "line", "bbox", "sphere"/"ellipsoid", "polyline", and "mixed"
+        layer_name (str):
+            the name you want the layer to have in neuroglancer
+        layer_color (str, optional, default=None):
+            if a hexadecimal value is passed as a string (e.g. "#00FF00"), this will be the color of the annotations
+        descriptions (list of str, optional, default = None):
+            list of annotation descriptions, length must match list of annotations
+        linked_segs (list, optional, default = None):
+            list of segment IDs to link annotations to, must be same length as list of annotations
+            structure varies based on what type of annotation is used
+        linked_seg_layer_name (str, optional, default=None):
+            the name of the segmentation layer if one is to be linked to the annotations
+        custom_resolution (list of 3 int, optional, default = None):
+            if datastack is set to None, you must pass a voxel resolution with this argument
+            format is a list of 3 integers for the x, y, and z dimensions of a voxel in nanometers
+            e.g. [4,4,45] for the brain_and_nerve_cord datastack
+
+    Returns:
+        anno_layer_dict (dict):
+            dictionary for an annotation layer of the appropriate type
+            structured to work with neuroglancer JSON state format
+    """
+
+    # if annotations are passed as numpy array of floats, converts to list of integers
+    if isinstance(annotations, np.ndarray):
+        annotations = annotations.astype(int).tolist()
+    
+    # ensures at least one annotation is passed
+    if annotations == [] or annotations == None:
+        raise ValueError("At least one annotation must be passed in order to create a valid annotation layer.")
+
+    # ensures empty list input is treated as a None value
+    if descriptions == []:
+        descriptions = None
+    if linked_segs == []:
+        linked_segs = None
+    if custom_resolution == []:
+        custom_resolution = None
+
+    # ensures voxel resolution is manually passed if no datastack is chosen
+    if datastack == None and custom_resolution == None:
+        raise ValueError("If datastack is set to None, you must manually pass a voxel resolution with the custom_resolution argument.")
+
+    # ensures target segmentation layer is specified if linked segmentation is chosen
+    if linked_segs != None and linked_seg_layer_name == None:
+        raise Exception(
+            "If linked segmentation is passed, you must also pass the name of the segmentation layer to be linked using the linked_seg_layer_name argument."
+        )
+
+    # makes an empty list to fill with annotation dictionaries
+    anno_dict_list = []
+
+    # creates numbering variable for annotation id assignment
+    id_num = 0
+
+    # populates anno_dict_list with annotation dicts
+    for entry_index, entry in enumerate(annotations):
+        
+        # handles mixed annotation layers
+        if layer_type == "mixed":
+            anno = entry[0]
+            anno_type = entry[1]
+        
+        # handles monotype layers
+        else:
+            anno = entry
+            anno_type = layer_type
+
+        # adds one to id_num to create layer-unique id for this annotation
+        id_num += 1
+
+        # appends correctly-formatted dict for each annotation
+        if anno_type == "point":
+            anno_dict_list.append(
+                {
+                    "point": anno,
+                    "type": "point",
+                    "id": str(id_num),
+                }
+            )
+        elif anno_type == "line":
+            anno_dict_list.append(
+                {
+                    "pointA": anno[0],
+                    "pointB": anno[1],
+                    "type": "line",
+                    "id": str(id_num),
+                }
+            )
+        elif anno_type == "bbox":
+            anno_dict_list.append(
+                {
+                    "pointA": anno[0],
+                    "pointB": anno[1],
+                    "type": "axis_aligned_bounding_box",
+                    "id": str(id_num),
+                }
+            )
+        elif anno_type == "sphere" or anno_type == "ellipsoid":
+            anno_dict_list.append(
+                {
+                    "center": anno[0],
+                    "radii": anno[1],
+                    "type": "ellipsoid",
+                    "id": str(id_num),
+                }
+            )
+        elif anno_type == "polyline":
+            anno_dict_list.append(
+                {
+                    "points": anno,
+                    "type": "polyline",
+                    "id": str(id_num),
+                }
+            )
+        # handles bad type annotation types
+        else:
+            if layer_type != "mixed":
+                raise ValueError(
+                    f"The value '{layer_type}' is invalid for the 'layer_type' argument. It must be one of the following: 'point', 'line', 'bbox', 'sphere' or 'ellipsoid' (these two return the same result), 'polyline', or 'mixed'."
+                )
+            else:
+                raise ValueError(
+                    f"The value '{anno_type}' is invalid for the annotation type of annotation at index {entry_index}. It must be one of the following: 'point', 'line', 'bbox', 'sphere' or 'ellipsoid' (these two return the same result), or 'polyline'."
+                )
+
+    # handles descriptions and linked segmentation
+    for i, anno_dict in enumerate(anno_dict_list):
+
+        # adds annotation descriptions if passed
+        if descriptions != None:
+            anno_dict["description"] = descriptions[i]
+
+        # adds linked segmentation ids if passed
+        if linked_segs != None:
+            if type(linked_segs[0]) == list:
+                anno_dict["segments"] = [list(map(str, linked_segs[i]))]
+            else:
+                anno_dict["segments"] = [str(linked_segs[i])]
+
+    # gets config for chosen datastack if one is passed
+    if datastack != None:
+        config = get_config(datastack=datastack)
+
+    # sets voxel scale dimensions using config for tracertools datastacks
+    if datastack != None:
+        dims = {
+            "x": [config["viewer_res"][0] * 1e-9, "m"],
+            "y": [config["viewer_res"][1] * 1e-9, "m"],
+            "z": [config["viewer_res"][2] * 1e-9, "m"],
+        }
+    # handles custom resolution values for non-tracertools datastacks
+    else:
+        dims = {
+            "x": [custom_resolution[0] * 1e-9, "m"],
+            "y": [custom_resolution[1] * 1e-9, "m"],
+            "z": [custom_resolution[2] * 1e-9, "m"],
+        }
+
+    # make output layer dict
+    anno_layer_dict = {
+        "annotations": anno_dict_list,
+        "name": layer_name,
+        "source": {
+            "transform": {"outputDimensions": dims},
+            "url": "local://annotations",
+        },
+        "tab": "annotations",
+        "type": "annotation",
+    }
+
+    # sets custom annotation color if passed
+    if layer_color is not None:
+        anno_layer_dict["annotationColor"] = layer_color
+
+    # turns on linked segmentation if requested
+    if linked_segs != None:
+        anno_layer_dict["linkedSegmentationLayer"] = {"segments": linked_seg_layer_name}
+        anno_layer_dict["filterBySegmentation"] = ["segments"]
+
+    return anno_layer_dict
+
+
+def make_ng_layer_img(
+    source,
+    layer_name = "Image",
+    starting_tab = "source",
+    layer_type = "image",
+    bbox_color = None,
+
+):
+    """
+    Generate a JSON-format dictionary for a neuroglancer image layer.
+
+    Args:
+        source (str):
+            the hosting source address for the segmentation/mesh
+        layer_name (str, optional, default = "Image"):
+            the name of the layer
+        starting_tab (str, optional, default = "source"):
+            which tab of the right-hand sidebar begins selected
+            other options are "rendering" and "annotations" 
+        layer_type (str, optional, default = "image"):
+            the layer type keyword, "image" by default
+            I'm not aware of any other keywords in use for image layers as of 2026 so you shouldn't have to change this,
+            but its existence at all implies they might be out there
+        bbox_color (str, optional, default = None):
+            the color of the bounding box around the entire image layer
+            passed as a string hexadecimal value, e.g. "#00FF00" for green
+            default None uses viewer default, usually yellow
+
+    Returns:
+        layer_dict (dict):
+            a JSON-formatted dictionary you can feed into a neuroglancer state 
+    """
+
+    # creates basic layer dictionary
+    layer_dict = {
+        "source": source,
+        "name": layer_name,
+        "type": layer_type,
+        "tab": starting_tab,
+    }
+
+    # sets whole-layer bounding box color if requested
+    if bbox_color != None:
+        layer_dict["annotationColor"] = bbox_color
+
+    return layer_dict
+
+
+def make_ng_layer_seg(
+    source,
+    layer_name = "Segmentation",
+    seg_ids = None,
+    seg_colors = None,
+    tracer_colors = False,
+    opacity_3d = 1.0,
+    opacity_2d = 0.4,
+    saturation = 1.0,
+    silhouette_3d = 0.0,
+    starting_tab = "segments",
+    color_seed = None,
+    bbox_color = None,
+    layer_type = "segmentation",
+):
+    """
+    Generates a JSON-format neuroglancer segmentation/mesh layer dictionary.
+
+    Args:
+        source (str):
+            the hosting source address for the segmentation/mesh
+        layer_name (str, optional, default = "Segmentation"):
+            the name of the layer
+        seg_ids (list of str, optional, default = None):
+            any segment IDs to begin selected
+            accepts integers but will convert to strings to avoid JavaScript rounding issues
+        seg_colors (list of str, optional, default = None):
+            a list of hexadecimal-format color values as strings
+            e.g. "#00ff00" would be green
+            must be the same length as seg_ids list
+            overrides tracer_colors and color_seed
+        tracer_colors (bool, optional, default = False):
+            if set to True, will use the default tracer-curated color palette
+            generated by the make_color_list function
+            overrides color_seed, overriden by tracer_colors
+        opacity_3d (float between 0.0 and 1.0, optional, default = 1.0):
+            the opacity of the 3d segments
+        opacity_2d (float between 0.0 and 1.0, optional, default = 0.4):
+            the opacity of the selected segments in 2d
+        saturation (float between 0.0 and 1.0, optional, default = 1.0):
+            if set below 1.0 will desaturate the segment colors in both 2d and 3d
+        silhouette_3d (float between 0.0 and 10.0, optional, default = 0.0):
+            odd quality, values closer to 10.0 will cause glass-like effect in 3d
+        starting_tab (str, optional, default = "segments"):
+            which tab of the right-hand sidebar begins selected
+            other options are "source", "rendering", "graph", and "annotations"
+        color_seed (int, optional, default = None):
+            if passed, will generate pseudorandom segment colors using a replicable seed number
+            overriden by tracer_colors and seg_colors
+        bbox_color (str, optional, default = None):
+            the color of the bounding box around the entire segmentation layer
+            passed as a string hexadecimal value, e.g. "#00FF00" for green
+            default None uses viewer default, usually yellow
+        layer_type (str, optional, default = "segmentation"):
+            the type name for the segmentation layer based on the viewer used
+            spelunker and newer use the term "segmentation", but some older viewers like
+            "https://ngl.flywire.ai/", "https://neuromancer-seung-import.appspot.com", 
+            and "https://neuroglancer-demo.appspot.com/" use the term "segmentation_with_graph" instead
+
+    Returns:
+        layer_dict (dictionary):
+            a JSON-format layer dictionary that can be fed into a neuroglancer state
+    """
+
+    # sets basic layer dictionary
+    layer_dict = {
+        "type": layer_type,
+        "name": layer_name,
+        "source": source,
+        "tab": starting_tab,
+        "selectedAlpha": opacity_2d,
+        "saturation": saturation,
+        "objectAlpha": opacity_3d,
+        "meshSilhouetteRendering": silhouette_3d,
+    }
+
+    # ensures empty lists are treated as None values
+    if seg_ids == []:
+        seg_ids = None
+    if seg_colors == []:
+        seg_colors = None
+
+    # if seg ids were passed, converts to strings and 
+    if seg_ids != None:
+        layer_dict["segments"] = list(map(str, seg_ids))
+
+    if seg_colors != None:
+        # sets dictionary parameter for seg color using list
+        layer_dict["segmentColors"] = {
+            str(seg_id): seg_color for seg_id, seg_color in zip(seg_ids, seg_colors)
+        }
+
+    # handles behavior if tracer colors are requested
+    if tracer_colors == True:
+    
+        # uses tracer color list if no custom colors passed with seg_colors
+        if seg_colors == None:
+
+            # prevents calling tracer_colors if no seg IDs were passed
+            if seg_ids == None:
+                raise ValueError("tracer_colors argument can only be used if a list of segment IDs is passed with the seg_ids argument.")
+
+            # generates color list based on number of ids
+            color_list = make_color_list(len(seg_ids))
+        
+            # sets dictionary parameter for seg color using list
+            layer_dict["segmentColors"] = {
+                str(seg_id): seg_color for seg_id, seg_color in zip(seg_ids, color_list)
+            }
+
+            # prevents calling tracer_colors if no seg IDs were passed
+            if seg_ids == None:
+                raise ValueError("tracer_colors argument can only be used if a list of segment IDs is passed with the seg_ids argument.")
+
+        # warns user that tracer colors were overriden by seg_colors input
+        else:
+            print("Custom segment colors passed with seg_colors argument will override tracer colors.")
+
+    # handles color seed behavior
+    if color_seed != None:
+        if seg_colors == None:
+            if tracer_colors == False:
+                layer_dict["colorSeed"] = color_seed
+            
+            # warns of tracer colors override
+            else:
+                print("The tracer_colors argument is set to True, which overrides the passed color seed.")
+        # warns of custom color override
+        else:
+            print("Custom segment colors passed with seg_colors argument will override the passed color seed.")
+
+    # sets whole-layer bounding box color if requested
+    if bbox_color != None:
+        layer_dict["annotationColor"] = bbox_color
+
+    return layer_dict
+
+
 def make_ng_link(
     datastack,    
     seg_ids = None,
@@ -5068,14 +5467,10 @@ def make_ng_link(
     # sets state dictionary formatting for pre-spelunker viewers
     if old_viewer == True:
         state = {
-            # "layers": layers,
             "navigation": nav_dict,
             "showDefaultAnnotations": False, # DEBUG: MIGHT BE FLYWIRE SPECIFIC #
             "perspectiveOrientation": angle_3d,
             "perspectiveZoom": zoom_3d,
-            # "showSlices": show_slice,
-            # "showAxisLines": show_axes,
-            # "layout": panel_layout,
         }
     # sets spelunker state dictionary formatting
     else:
@@ -5094,10 +5489,6 @@ def make_ng_link(
             "crossSectionScale": zoom_2d,
             "projectionOrientation": angle_3d,
             "projectionScale": zoom_3d,
-            # "layers": layers,
-            # "showSlices": show_slice,
-            # "showAxisLines": show_axes,
-            # "layout": panel_layout,
         }
 
     # sets state dict values with keywords that are the same in old and new viewers
@@ -5165,662 +5556,6 @@ def make_ng_link(
         out_url = client.state.build_neuroglancer_url(state_id, viewer_site)
 
     return out_url
-
-
-def make_ng_link_old(
-    datastack,
-    seg_ids=[],
-    anno_layers=[],
-    region_meshes=False,
-    region_meshes_on=True,
-    seg_colors=[],
-    seg_opacity=1.0,
-    viewer_site="default",
-    custom_mesh_source=None,
-    custom_mesh_name=None,
-    custom_mesh_seg_ids=None,
-    custom_mesh_colors=None,
-    custom_mesh_opacity=1.0,
-    view_coords=None,
-    long_url=False,
-):
-    """
-    Generates a neuroglancer link from a datastack name, optionally adding a list of segment IDs and various layers. 
-    
-    For a list of datastacks with current config support, use the get_supported_configs() function.
-
-    Args:
-        datastack (str):
-            the name of the datastack to build a link for
-            e.g. 'brain_and_nerve_cord'
-        seg_ids (list of ints, optional, default=[]):
-            the IDs of any segments you want included with the link
-        anno_layers (list of dicts, optional, default=[]):
-            a list of annotation layer dictionaries to make ng layers out of
-        region_meshes (bool, optional, default=False):
-            if True, includes a layer with the default region meshes for the volume if any exist
-        region_meshes_on (bool, optional, default=True):
-            if set to False and region_meshes is True, will hide the region mesh layer
-        seg_colors (list of str, optional, default=[]):
-            Optional list of hex value colors for segments
-        seg_opacity (float, optional, default=1.0):
-            sets segmentation 3D opacity between 0.0 (invisible) and 1.0 (opaque)
-            this is useful for doing segment proofreading comparisons, where the old seg is set to red (#FF0000)
-            and the proofread seg is set to cyan (#00FFFF); this causes the overlap to turn grey, showing added
-            regions as cyan and removed regions as red (any pair of directly complementary colors can be used)
-        viewer_site (str, optional, default="default"):
-            Option to override datastack's default viewer site with custom viewer site url
-        custom_mesh_source (str, optional, default=None):
-            If a mesh source url is given, will create a custom mesh layer
-            Attempts to turn on mesh segment 1, may break if one isn't present
-        custom_mesh_name (str, optional, default=None):
-            name for custom mesh layer
-            default None will name the layer "Custom Mesh"
-        custom_mesh_seg_ids (list of ints, optional, default=None):
-            the segment IDs of any segments in the custom mesh volume to be selected
-        custom_mesh_colors (list of str, optional, default=None):
-            list of colors of custom mesh in hexadecimal notation starting with #
-            default None will use default color options
-        custom_mesh_opacity (float, optional, default=1.0):
-            sets custom mesh 3D opacity between 0.0 (invisible) and 1.0 (opaque)
-        view_coords (optional, list, default=None):
-            If volume-resolution point coords are specified, will set the viewer start postiion
-            default value of None will use the default start position for the chosen datastack
-        long_url (bool, optional, default=False):
-            optional toggle to get the default long-form NG url as output instead of using a shortened link 
-        
-
-    Returns:
-        output_link (str):
-            the final neuroglancer link
-    """
-
-    print("The function make_ng_link_old is deprecated and will be removed from the tracertools package in the near future, please switch to using the updated format of make_ng_link.")
-
-    # converts ID list to strings if ints
-    if len(seg_ids) > 0 and type(seg_ids[0]) == int:
-        seg_ids = list(map(str, seg_ids))
-
-    # creates dictionary of seg-color pairs if color list was passed
-    if len(seg_colors) > 0:
-        color_dict = {seg_ids[i]: seg_colors[i] for i in range(len(seg_colors))}
-
-    # pulls config dictionary for datastack from in-house list
-    try:
-        config = get_config(datastack=datastack)
-    except KeyError:
-        raise KeyError(
-            "The datastack name is invalid. To see a list of currently-supported datastack names, use the get_supported_configs() function."
-        )
-
-    # sets voxel dimensions in meters
-    voxel_dimensions = {
-        "x": [config["viewer_res"][0] * 1e-9, "m"],
-        "y": [config["viewer_res"][1] * 1e-9, "m"],
-        "z": [config["viewer_res"][2] * 1e-9, "m"],
-    }
-
-    # sets variable used to toggle flywire-specific behavior
-    flywire_dstack = "fafb" in datastack
-    
-    # handles flywire/mrgd jenk for JSON syntax
-    if flywire_dstack == True or datastack == "mrgd":
-        seg_type = "segmentation_with_graph"
-        nav_dict = {
-            "pose": {
-                "voxelSize": voxel_dimensions,
-                "voxelCoodrinates": config["viewer_start_coords"],
-            },
-            "zoomFactor": config["viewer_2d_zoom"],
-        }
-        region_alpha = 0.2
-        region_color = "#808080"
-    else:
-        seg_type = "segmentation"
-        region_alpha = 0.35
-        region_color = "#f0f2f4"
-
-    if view_coords != None:
-        start_position = view_coords
-    else:
-        start_position = config["viewer_start_coords"]
-
-    # creates EM image and segmentation layer dicts
-    layers = [
-        {
-            "type": "image",
-            "name": "EM",
-            "source": config["image_source"],
-            "tab": "source",
-        },
-        {
-            "type": seg_type,
-            "name": "Segmentation",
-            "source": config["seg_source"],
-            "segments": seg_ids,
-            "tab": "segments",
-        },
-    ]
-
-    # changes 3d opacity to 0.99 if requested
-    if seg_opacity <1.0:
-        layers[1]["objectAlpha"] = seg_opacity
-
-    # adds any annotation layers passed
-    if len(anno_layers) > 0:
-        for anno_layer in anno_layers:
-            layers.append(anno_layer)
-
-    # adds custom segment colors if passed
-    if len(seg_colors) > 0:
-        layers[1]["segmentColors"] = color_dict
-
-    # adds whole stack mesh layer if present
-    if region_meshes == True and config["whole_stack_mesh_source"] != None:
-        
-        # creates region mesh dict
-        region_mesh_dict = {
-            "type": seg_type,
-            "name": "Region Outlines",
-            "source": config["whole_stack_mesh_source"],
-            "segments": [1],
-            "segmentColors": {
-                "1": region_color,
-            },
-            "objectAlpha": region_alpha,
-            "meshSilhouetteRendering": 2,
-        }
-
-        # deselects region mesh layer if requested
-        if region_meshes_on != True:
-            region_mesh_dict["visible"] = False
-
-        # adds region mesh layer dict to layers list
-        layers.append(region_mesh_dict)
-
-    # avoids crash if http mesh source is passed to a flywire link
-    if flywire_dstack == True and custom_mesh_source != None:
-        if custom_mesh_source[:4] == "http":
-            print("Error: flywire doesn't support http mesh hosting")
-            custom_mesh_source = None
-
-    # is a custom mesh source url is provided, adds a custom mesh layer to the layer list
-    if custom_mesh_source != None:
-        if custom_mesh_name == None:
-            custom_mesh_name = "Custom Mesh"
-        if custom_mesh_seg_ids == None:
-            custom_mesh_seg_ids = [1]
-        if custom_mesh_colors == None:
-            custom_mesh_colors = make_color_list(len(custom_mesh_seg_ids))
-        
-        # creates custom color dict from id and color lists
-        custom_colors = {str(seg):color for seg, color in zip(custom_mesh_seg_ids,custom_mesh_colors)}
-        
-        # creates custom mesh layer dict
-        custom_mesh_layer_dict = {
-            "type": seg_type,
-            "name": custom_mesh_name,
-            "source": custom_mesh_source,
-            "segments": custom_mesh_seg_ids,
-            "segmentColors": custom_colors,
-        }
-
-        # adds translucency option if requested
-        if custom_mesh_opacity < 1.0:
-            custom_mesh_layer_dict["objectAlpha"] = custom_mesh_opacity
-
-        # adds custom mesh layer to layer list
-        layers.append(custom_mesh_layer_dict)
-
-    # builds state dict
-    # conditionally handles outdated flywire json syntax
-    if flywire_dstack == True or datastack == "mrgd":
-        state = {
-            "layers": layers,
-            "navigation": nav_dict,
-            "showDefaultAnnotations": False,
-            "perspectiveOrientation": config["viewer_3d_angle"],
-            "perspectiveZoom": config["viewer_3d_zoom"],
-            "showSlices": False,
-            "layout": "xy-3d",
-        }
-    else:
-        state = {
-            "dimensions": voxel_dimensions,
-            "position": start_position,
-            "crossSectionScale": config["viewer_2d_zoom"],
-            "projectionOrientation": config["viewer_3d_angle"],
-            "projectionScale": config["viewer_3d_zoom"],
-            "layers": layers,
-            "showSlices": False,
-            "layout": "xy-3d",
-        }
-
-    # sets viewer site base url if none given
-    if viewer_site == "default":
-        viewer_site = config["viewer_site"]
-
-    # handles link construction for long-form url
-    if long_url == True:
-        # from urllib.parse import quote  # delete if nothing breaks #
-
-        # json-encodes state dict
-        encoded = quote(json.dumps(state, separators=(",", ":")))
-
-        # constructs final url from viewer base and json-encoded state
-        out_url = viewer_site.rstrip("/") + "/#!" + encoded
-
-    # handles link construction for shortened url
-    else:
-        # sets cave client object using state dict
-        client = CAVEclient(datastack)
-
-        # uploads state to state server, gets state ID
-        state_id = client.state.upload_state_json(state)
-
-        # generates shortened url from state
-        out_url = client.state.build_neuroglancer_url(state_id, viewer_site)
-
-    return out_url
-
-
-def make_ng_layer_anno(
-    datastack,
-    annotations,
-    layer_type,
-    layer_name,
-    layer_color = None,
-    descriptions = None,
-    linked_segs = None,
-    linked_seg_layer_name = None,
-    custom_resolution = None,
-):
-    """
-    Converts a list of annotations into a neuroglancer-format dictionary for an annotation layer.
-
-    Args:
-        datastack (str):
-            the name of the tracertools config-supported datastack the annotations are for 
-            e.g. "brain_and_nerve_cord"
-            can be set to None to use non-tracertools config-supported datastacks, 
-            but if so a voxel resolution must be manually passed using the custom_resolution argument
-        annotations (list):
-            a list of all the annotations formatted correctly for the type
-            structure varies depending on annotation type
-            points = [[x,y,z], ...]
-            lines and bboxes = [[[x1,y1,z1],[x2,y2,z2]], ...]
-            spheres/ellipsoids = [[[centerpoint_x,centerpoint_y,centerpoint_z],[x_increase,y_increase,z_increase]], ...]
-            polylines = [[[x1,y1,z1], ..., [xn,yn,zn]], ...]
-            mixed = [[[x,y,z], "point"], [[[x1,y1,z1], [x2,y2,z2]], "line"], ...]
-        layer_type (str):
-            the type of annotations in the layer
-            supported types are "point", "line", "bbox", "sphere"/"ellipsoid", "polyline", and "mixed"
-        layer_name (str):
-            the name you want the layer to have in neuroglancer
-        layer_color (str, optional, default=None):
-            if a hexadecimal value is passed as a string (e.g. "#00FF00"), this will be the color of the annotations
-        descriptions (list of str, optional, default = None):
-            list of annotation descriptions, length must match list of annotations
-        linked_segs (list, optional, default = None):
-            list of segment IDs to link annotations to, must be same length as list of annotations
-            structure varies based on what type of annotation is used
-        linked_seg_layer_name (str, optional, default=None):
-            the name of the segmentation layer if one is to be linked to the annotations
-        custom_resolution (list of 3 int, optional, default = None):
-            if datastack is set to None, you must pass a voxel resolution with this argument
-            format is a list of 3 integers for the x, y, and z dimensions of a voxel in nanometers
-            e.g. [4,4,45] for the brain_and_nerve_cord datastack
-
-    Returns:
-        anno_layer_dict (dict):
-            dictionary for an annotation layer of the appropriate type
-            structured to work with neuroglancer JSON state format
-    """
-
-    # if annotations are passed as numpy array of floats, converts to list of integers
-    if isinstance(annotations, np.ndarray):
-        annotations = annotations.astype(int).tolist()
-    
-    # ensures at least one annotation is passed
-    if annotations == [] or annotations == None:
-        raise ValueError("At least one annotation must be passed in order to create a valid annotation layer.")
-
-    # ensures empty list input is treated as a None value
-    if descriptions == []:
-        descriptions = None
-    if linked_segs == []:
-        linked_segs = None
-    if custom_resolution == []:
-        custom_resolution = None
-
-    # ensures voxel resolution is manually passed if no datastack is chosen
-    if datastack == None and custom_resolution == None:
-        raise ValueError("If datastack is set to None, you must manually pass a voxel resolution with the custom_resolution argument.")
-
-    # ensures target segmentation layer is specified if linked segmentation is chosen
-    if linked_segs != None and linked_seg_layer_name == None:
-        raise Exception(
-            "If linked segmentation is passed, you must also pass the name of the segmentation layer to be linked using the linked_seg_layer_name argument."
-        )
-
-    # makes an empty list to fill with annotation dictionaries
-    anno_dict_list = []
-
-    # creates numbering variable for annotation id assignment
-    id_num = 0
-
-    # populates anno_dict_list with annotation dicts
-    for entry_index, entry in enumerate(annotations):
-        
-        # handles mixed annotation layers
-        if layer_type == "mixed":
-            anno = entry[0]
-            anno_type = entry[1]
-        
-        # handles monotype layers
-        else:
-            anno = entry
-            anno_type = layer_type
-
-        # adds one to id_num to create layer-unique id for this annotation
-        id_num += 1
-
-        # appends correctly-formatted dict for each annotation
-        if anno_type == "point":
-            anno_dict_list.append(
-                {
-                    "point": anno,
-                    "type": "point",
-                    "id": str(id_num),
-                }
-            )
-        elif anno_type == "line":
-            anno_dict_list.append(
-                {
-                    "pointA": anno[0],
-                    "pointB": anno[1],
-                    "type": "line",
-                    "id": str(id_num),
-                }
-            )
-        elif anno_type == "bbox":
-            anno_dict_list.append(
-                {
-                    "pointA": anno[0],
-                    "pointB": anno[1],
-                    "type": "axis_aligned_bounding_box",
-                    "id": str(id_num),
-                }
-            )
-        elif anno_type == "sphere" or anno_type == "ellipsoid":
-            anno_dict_list.append(
-                {
-                    "center": anno[0],
-                    "radii": anno[1],
-                    "type": "ellipsoid",
-                    "id": str(id_num),
-                }
-            )
-        elif anno_type == "polyline":
-            anno_dict_list.append(
-                {
-                    "points": anno,
-                    "type": "polyline",
-                    "id": str(id_num),
-                }
-            )
-        # handles bad type annotation types
-        else:
-            if layer_type != "mixed":
-                raise ValueError(
-                    f"The value '{layer_type}' is invalid for the 'layer_type' argument. It must be one of the following: 'point', 'line', 'bbox', 'sphere' or 'ellipsoid' (these two return the same result), 'polyline', or 'mixed'."
-                )
-            else:
-                raise ValueError(
-                    f"The value '{anno_type}' is invalid for the annotation type of annotation at index {entry_index}. It must be one of the following: 'point', 'line', 'bbox', 'sphere' or 'ellipsoid' (these two return the same result), or 'polyline'."
-                )
-
-    # handles descriptions and linked segmentation
-    for i, anno_dict in enumerate(anno_dict_list):
-
-        # adds annotation descriptions if passed
-        if descriptions != None:
-            anno_dict["description"] = descriptions[i]
-
-        # adds linked segmentation ids if passed
-        if linked_segs != None:
-            if type(linked_segs[0]) == list:
-                anno_dict["segments"] = [list(map(str, linked_segs[i]))]
-            else:
-                anno_dict["segments"] = [str(linked_segs[i])]
-
-    # gets config for chosen datastack if one is passed
-    if datastack != None:
-        config = get_config(datastack=datastack)
-
-    # sets voxel scale dimensions using config for tracertools datastacks
-    if datastack != None:
-        dims = {
-            "x": [config["viewer_res"][0] * 1e-9, "m"],
-            "y": [config["viewer_res"][1] * 1e-9, "m"],
-            "z": [config["viewer_res"][2] * 1e-9, "m"],
-        }
-    # handles custom resolution values for non-tracertools datastacks
-    else:
-        dims = {
-            "x": [custom_resolution[0] * 1e-9, "m"],
-            "y": [custom_resolution[1] * 1e-9, "m"],
-            "z": [custom_resolution[2] * 1e-9, "m"],
-        }
-
-    # make output layer dict
-    anno_layer_dict = {
-        "annotations": anno_dict_list,
-        "name": layer_name,
-        "source": {
-            "transform": {"outputDimensions": dims},
-            "url": "local://annotations",
-        },
-        "tab": "annotations",
-        "type": "annotation",
-    }
-
-    # sets custom annotation color if passed
-    if layer_color is not None:
-        anno_layer_dict["annotationColor"] = layer_color
-
-    # turns on linked segmentation if requested
-    if linked_segs != None:
-        anno_layer_dict["linkedSegmentationLayer"] = {"segments": linked_seg_layer_name}
-        anno_layer_dict["filterBySegmentation"] = ["segments"]
-
-    return anno_layer_dict
-
-
-def make_ng_layer_img(
-    source,
-    layer_name = "Image",
-    starting_tab = "source",
-    layer_type = "image",
-    bbox_color = None,
-
-):
-    """
-    Generate a JSON-format dictionary for a neuroglancer image layer.
-
-    Args:
-        source (str):
-            the hosting source address for the segmentation/mesh
-        layer_name (str, optional, default = "Image"):
-            the name of the layer
-        starting_tab (str, optional, default = "source"):
-            which tab of the right-hand sidebar begins selected
-            other options are "rendering" and "annotations" 
-        layer_type (str, optional, default = "image"):
-            the layer type keyword, "image" by default
-            I'm not aware of any other keywords in use for image layers as of 2026 so you shouldn't have to change this,
-            but its existence at all implies they might be out there
-        bbox_color (str, optional, default = None):
-            the color of the bounding box around the entire image layer
-            passed as a string hexadecimal value, e.g. "#00FF00" for green
-            default None uses viewer default, usually yellow
-
-    Returns:
-        layer_dict (dict):
-            a JSON-formatted dictionary you can feed into a neuroglancer state 
-    """
-
-    # creates basic layer dictionary
-    layer_dict = {
-        "source": source,
-        "name": layer_name,
-        "type": layer_type,
-        "tab": starting_tab,
-    }
-
-    # sets whole-layer bounding box color if requested
-    if bbox_color != None:
-        layer_dict["annotationColor"] = bbox_color
-
-    return layer_dict
-
-
-def make_ng_layer_seg(
-    source,
-    layer_name = "Segmentation",
-    seg_ids = None,
-    seg_colors = None,
-    tracer_colors = False,
-    opacity_3d = 1.0,
-    opacity_2d = 0.4,
-    saturation = 1.0,
-    silhouette_3d = 0.0,
-    starting_tab = "segments",
-    color_seed = None,
-    bbox_color = None,
-    layer_type = "segmentation",
-):
-    """
-    Generates a JSON-format neuroglancer segmentation/mesh layer dictionary.
-
-    Args:
-        source (str):
-            the hosting source address for the segmentation/mesh
-        layer_name (str, optional, default = "Segmentation"):
-            the name of the layer
-        seg_ids (list of str, optional, default = None):
-            any segment IDs to begin selected
-            accepts integers but will convert to strings to avoid JavaScript rounding issues
-        seg_colors (list of str, optional, default = None):
-            a list of hexadecimal-format color values as strings
-            e.g. "#00ff00" would be green
-            must be the same length as seg_ids list
-            overrides tracer_colors and color_seed
-        tracer_colors (bool, optional, default = False):
-            if set to True, will use the default tracer-curated color palette
-            generated by the make_color_list function
-            overrides color_seed, overriden by tracer_colors
-        opacity_3d (float between 0.0 and 1.0, optional, default = 1.0):
-            the opacity of the 3d segments
-        opacity_2d (float between 0.0 and 1.0, optional, default = 0.4):
-            the opacity of the selected segments in 2d
-        saturation (float between 0.0 and 1.0, optional, default = 1.0):
-            if set below 1.0 will desaturate the segment colors in both 2d and 3d
-        silhouette_3d (float between 0.0 and 10.0, optional, default = 0.0):
-            odd quality, values closer to 10.0 will cause glass-like effect in 3d
-        starting_tab (str, optional, default = "segments"):
-            which tab of the right-hand sidebar begins selected
-            other options are "source", "rendering", "graph", and "annotations"
-        color_seed (int, optional, default = None):
-            if passed, will generate pseudorandom segment colors using a replicable seed number
-            overriden by tracer_colors and seg_colors
-        bbox_color (str, optional, default = None):
-            the color of the bounding box around the entire segmentation layer
-            passed as a string hexadecimal value, e.g. "#00FF00" for green
-            default None uses viewer default, usually yellow
-        layer_type (str, optional, default = "segmentation"):
-            the type name for the segmentation layer based on the viewer used
-            spelunker and newer use the term "segmentation", but some older viewers like
-            "https://ngl.flywire.ai/", "https://neuromancer-seung-import.appspot.com", 
-            and "https://neuroglancer-demo.appspot.com/" use the term "segmentation_with_graph" instead
-
-    Returns:
-        layer_dict (dictionary):
-            a JSON-format layer dictionary that can be fed into a neuroglancer state
-    """
-
-    # sets basic layer dictionary
-    layer_dict = {
-        "type": layer_type,
-        "name": layer_name,
-        "source": source,
-        "tab": starting_tab,
-        "selectedAlpha": opacity_2d,
-        "saturation": saturation,
-        "objectAlpha": opacity_3d,
-        "meshSilhouetteRendering": silhouette_3d,
-    }
-
-    # ensures empty lists are treated as None values
-    if seg_ids == []:
-        seg_ids = None
-    if seg_colors == []:
-        seg_colors = None
-
-    # if seg ids were passed, converts to strings and 
-    if seg_ids != None:
-        layer_dict["segments"] = list(map(str, seg_ids))
-
-    if seg_colors != None:
-        # sets dictionary parameter for seg color using list
-        layer_dict["segmentColors"] = {
-            str(seg_id): seg_color for seg_id, seg_color in zip(seg_ids, seg_colors)
-        }
-
-    # handles behavior if tracer colors are requested
-    if tracer_colors == True:
-    
-        # uses tracer color list if no custom colors passed with seg_colors
-        if seg_colors == None:
-
-            # prevents calling tracer_colors if no seg IDs were passed
-            if seg_ids == None:
-                raise ValueError("tracer_colors argument can only be used if a list of segment IDs is passed with the seg_ids argument.")
-
-            # generates color list based on number of ids
-            color_list = make_color_list(len(seg_ids))
-        
-            # sets dictionary parameter for seg color using list
-            layer_dict["segmentColors"] = {
-                str(seg_id): seg_color for seg_id, seg_color in zip(seg_ids, color_list)
-            }
-
-            # prevents calling tracer_colors if no seg IDs were passed
-            if seg_ids == None:
-                raise ValueError("tracer_colors argument can only be used if a list of segment IDs is passed with the seg_ids argument.")
-
-        # warns user that tracer colors were overriden by seg_colors input
-        else:
-            print("Custom segment colors passed with seg_colors argument will override tracer colors.")
-
-    # handles color seed behavior
-    if color_seed != None:
-        if seg_colors == None:
-            if tracer_colors == False:
-                layer_dict["colorSeed"] = color_seed
-            
-            # warns of tracer colors override
-            else:
-                print("The tracer_colors argument is set to True, which overrides the passed color seed.")
-        # warns of custom color override
-        else:
-            print("Custom segment colors passed with seg_colors argument will override the passed color seed.")
-
-    # sets whole-layer bounding box color if requested
-    if bbox_color != None:
-        layer_dict["annotationColor"] = bbox_color
-
-    return layer_dict
 
 
 def make_objs_from_state_file(datastack, json_path, output_path):
